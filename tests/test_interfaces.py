@@ -94,6 +94,8 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
         next(button for button in app.button if button.label == "Run Research").click().run()
         assert not app.exception
         assert len(app.dataframe) == 1
+        assert not {"website", "url", "source_urls"} & set(app.dataframe[0].value.columns)
+        assert any("placeholders" in info.value for info in app.info)
         if section == "business":
             assert set(app.dataframe[0].value["country"]) == {"AU"}
     app.radio(key="section").set_value("config").run()

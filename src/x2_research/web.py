@@ -80,6 +80,15 @@ def display_result(directory, manifest, stats, tr):
         return
     item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
     rows = read_items(artifact(directory, manifest.files[item_file]))
+    if manifest.is_mock:
+        st.info(tr(
+            "These results use sample data. Exports include .example placeholders for testing.",
+            "这是模拟结果。导出文件中的 .example 地址是供测试用的占位符。",
+        ))
+        placeholder_fields = {"website", "url", "contact_url", "source_urls",
+                              "email_source_urls", "thumbnail_url", "email"}
+        rows = [{field: value for field, value in row.items() if field not in placeholder_fields}
+                for row in rows]
     st.dataframe(rows, hide_index=True, column_config={
         "name": tr("Company", "企业"), "country": tr("Country", "国家"), "title": tr("Title", "标题"),
         "website": st.column_config.LinkColumn(tr("Website", "官网")),
