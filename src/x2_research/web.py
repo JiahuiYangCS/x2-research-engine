@@ -1,0 +1,306 @@
+"""Optional Streamlit interface. The core package remains independent."""
+import json
+from pathlib import Path
+from subprocess import SubprocessError
+
+import streamlit as st
+from pydantic import ValidationError
+
+from .config import KEY_NAMES, app_root
+from .config_manager import ConfigManager
+from .countries import MARKETS, market_label
+from .engine import run_research
+from .results import artifact, manifests, read_items
+from .schemas import REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerResult, Manifest
+
+BUSINESS_TYPES = {
+    "all": ("All types", "所有类型"), "dealer": ("Dealer", "经销商"),
+    "distributor": ("Distributor", "分销商"), "agent": ("Agent", "代理商"),
+    "wholesaler": ("Wholesaler", "批发商"), "retailer": ("Retailer", "零售商"),
+}
+CONTENT_TYPES = {
+    "all": ("All types", "所有类型"), "long_video": ("Long video", "长视频"),
+    "short_video": ("Short video", "短视频"), "article": ("Article", "文章"),
+    "discussion": ("Discussion", "讨论帖"),
+}
+PLATFORMS = {"youtube": ("YouTube", "YouTube"), "web": ("Web", "公开网页"), "all": ("Both", "两者")}
+SECTIONS = {
+    "business": ("Business Research", "经销商检索"), "content": ("Content Research", "内容检索"),
+    "config": ("API Configuration", "API 密钥配置"), "results": ("Results and Exports", "结果与导出"),
+    "check": ("System Check", "系统检查"), "integrations": ("Integrations", "上下游对接"),
+}
+STATUSES = {
+    "success": ("Success", "成功"), "partial": ("Partial results", "部分成功"),
+    "failed": ("Failed", "失败"), "cancelled": ("Cancelled", "已取消"),
+}
+PROVIDERS = {"tavily": "Tavily", "gemini": "Google Gemini", "hunter": "Hunter", "youtube": "YouTube Data API"}
+PROGRESS = {
+    "Checking previous output bundles": "正在检查历史任务",
+    "Loading offline demonstration data": "正在加载离线演示数据",
+    "Searching for official business websites": "正在搜索企业官网",
+    "Extracting pages for": "正在提取候选域名页面 ·",
+    "Checking candidate": "正在核验候选企业",
+    "Searching YouTube by view count": "正在搜索 YouTube 热门视频",
+    "Searching recent uploads and popular YouTube videos": "正在搜索 YouTube 近期上传和热门视频",
+    "Searching recent public web content": "正在搜索近期公开网页",
+    "Verifying webpage relevance and date": "正在核验网页相关性和发布日期",
+    "Analyzing video": "正在分析视频",
+    "Writing validated output files": "正在写入已校验的输出文件",
+}
+ERRORS = {
+    "missing_api_key": "缺少 API Key。请在「API 密钥配置」中填写，或改用模拟模式。",
+    "collection_busy": "同一检索范围有任务在运行，结束后可再试。",
+    "insufficient_results": "返回了实际找到的有效记录，数量低于请求上限。",
+    "no_results": "此轮没有找到符合条件的记录。",
+    "incompatible_filter": "查找文章或讨论帖时，请选择「公开网页」或「两者」。",
+    "metadata_only": "部分视频无法分析原画面或音频，已基于标题和简介提供参考。",
+    "authorization": "服务拒绝请求。请检查密钥、权限或额度。",
+    "rate_limited": "第三方服务已限流或用完额度。",
+    "timeout": "第三方服务请求超时。",
+}
+
+
+def display_result(directory, manifest, stats, tr):
+    status = tr(*STATUSES[manifest.status])
+    st.subheader(f"{status} · {manifest.result_count} " + tr("results", "条结果"))
+    st.caption(tr("Mock Mode · fictional records", "模拟模式 · 演示数据") if manifest.is_mock
+               else tr("Live Mode", "实查模式"))
+    st.caption(f"Job ID · {manifest.job_id}")
+    if stats.get("discovery_outcome") == "no_new_results" and manifest.status == "success":
+        st.info(tr("Search completed. This batch had no new matches.", "检索完成。这一轮没有新的匹配结果。"))
+    if "history_runs" in stats:
+        st.caption(tr(
+            f"Related history: {stats['history_runs']} runs · {stats['skipped_seen']} previously seen candidates skipped",
+            f"参考 {stats['history_runs']} 次同范围任务 · 跳过 {stats['skipped_seen']} 个已见候选",
+        ))
+    for error in manifest.errors:
+        message = tr(error.message, ERRORS.get(error.code, error.message))
+        st.warning(f"{error.provider or error.code} · {message}")
+    if directory is None:
+        return
+    item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
+    rows = read_items(artifact(directory, manifest.files[item_file]))
+    st.dataframe(rows, hide_index=True, column_config={
+        "name": tr("Company", "企业"), "country": tr("Country", "国家"), "title": tr("Title", "标题"),
+        "website": st.column_config.LinkColumn(tr("Website", "官网")),
+        "url": st.column_config.LinkColumn(tr("Link", "链接")),
+        "contact_url": st.column_config.LinkColumn(tr("Contact page", "联系页面")),
+        "email_status": tr("Email status", "邮箱验证状态"), "source_urls": tr("Source links", "来源链接"),
+        "published_at": tr("Publication date", "发布日期"), "views": tr("Views", "播放量"),
+        "analysis_status": tr("Analysis status", "分析状态"),
+    })
+    for name, file in manifest.files.items():
+        st.download_button(
+            f"{tr('Download', '下载')} {name}", artifact(directory, file).read_bytes(), file_name=name,
+            mime="text/csv" if name.endswith(".csv") else "application/json",
+            on_click="ignore", key=f"download-{manifest.job_id}-{name}",
+        )
+
+
+def select_country(tr, chinese):
+    other = tr("Other country or region", "其他国家或地区")
+    country = st.selectbox(
+        tr("Target country or region", "目标国家或地区"), (*MARKETS, "other"),
+        format_func=lambda code: other if code == "other" else market_label(code, chinese),
+        key="business-country-list",
+    )
+    if country == "other":
+        country = st.text_input(tr("Two-letter ISO code", "两位 ISO 国家代码"), max_chars=2,
+                                placeholder=tr("e.g. AU for Australia", "例如 AU 代表澳大利亚"))
+        st.caption(tr("Other markets use the English search templates.",
+                      "其他市场使用英文搜索模板。"))
+    else:
+        st.caption(tr("These markets have local-language search templates. Japan is the default.",
+                      "列表内的市场有本地语言搜索模板，日本只是默认值。"))
+    return country
+
+
+def research_form(kind, tr, chinese):
+    country = select_country(tr, chinese) if kind == "business" else None
+    with st.form(kind):
+        mode = st.radio(tr("Mode", "模式"), ("mock", "live"), horizontal=True, key=f"{kind}-mode",
+                        format_func=lambda value: tr("Mock Mode", "模拟模式") if value == "mock"
+                        else tr("Live Mode", "实查模式"))
+        params = {"task_type": kind}
+        if kind == "business":
+            params.update(
+                country=country,
+                industry=st.text_input(tr("Industry", "行业"), "FPV drone"),
+                business_type=st.selectbox(tr("Business type", "企业类型"), tuple(BUSINESS_TYPES),
+                                           format_func=lambda value: tr(*BUSINESS_TYPES[value])),
+                find_email=st.checkbox(tr("Find business emails", "查找商务邮箱"), True),
+                verify_email=st.checkbox(tr("Verify with Hunter if configured", "已配置 Hunter 时验证邮箱"), True),
+            )
+        else:
+            params.update(
+                topic=st.text_input(tr("Topic", "主题"), "FPV drone"),
+                platform=st.selectbox(tr("Platform", "平台"), tuple(PLATFORMS),
+                                      format_func=lambda value: tr(*PLATFORMS[value])),
+                days=st.selectbox(tr("Lookback days", "回溯天数"), (7, 30, 90), index=1),
+                content_type=st.selectbox(tr("Content type", "内容类型"), tuple(CONTENT_TYPES),
+                                         format_func=lambda value: tr(*CONTENT_TYPES[value])),
+                analyze_top=st.number_input(tr("Videos to analyze", "最多分析几个视频"), 0, 5, 3),
+            )
+        params["limit"] = st.number_input(
+            tr("Maximum results per run", "每次最多返回几条"), 1, 25, 10,
+            help=tr("This caps one batch. You can run again later to find more.",
+                    "这是单次返回量上限。隔一段时间再运行，仍可继续发现内容或企业。"),
+        )
+        params["only_new"] = st.checkbox(
+            tr("Only return new discoveries", "只返回新发现"), value=True, key=f"{kind}-only-new",
+            help=tr("Skip records already exported for the same topic or market and industry. New matches depend on available sources.",
+                    "同一主题或市场与行业下，跳过已导出的记录。这轮有多少新结果取决于可用来源。"),
+        )
+        params["notes"] = st.text_area(tr("Notes", "补充要求"), max_chars=1000)
+        submitted = st.form_submit_button(tr("Run Research", "开始检索"))
+    return (params, mode == "mock") if submitted else None
+
+
+def configuration(manager, tr):
+    status = manager.status()
+    st.code(status["config_file"], language=None)
+    st.caption(tr("This .env file is shared with the TUI. The .env.example file is a template.",
+                  "此 .env 文件与终端菜单共用。.env.example 是示例模板。"))
+    st.dataframe([
+        {tr("Service", "服务"): PROVIDERS[name],
+         tr("Configuration", "配置状态"): tr("Configured", "已配置") if state["configured"] else tr("Missing", "未配置"),
+         tr("Source", "来源"): {"environment": tr("Environment", "系统环境变量"),
+                                 "local": tr("Local file", "本地文件"), None: "—"}[state["source"]]}
+        for name, state in status["services"].items()
+    ], hide_index=True)
+    st.caption(tr(f"Gemini video request timeout · {status['video_timeout_seconds']} seconds",
+                  f"Gemini 视频请求超时 · {status['video_timeout_seconds']} 秒"))
+    if st.get_option("server.address") not in ("localhost", "127.0.0.1", "::1"):
+        st.info(tr("Use the local CLI or TUI to manage keys on this deployment.",
+                   "此部署的密钥请通过本机命令行或终端菜单管理。"))
+        return
+    try:
+        with st.form("save-keys", clear_on_submit=True):
+            st.caption(tr("Enter only the keys you want to set or replace.", "只填要新增或替换的密钥。"))
+            values = {env: st.text_input(PROVIDERS[provider], type="password", key=f"secret-{env}")
+                      for provider, env in KEY_NAMES.items()}
+            if st.form_submit_button(tr("Save keys", "保存密钥")):
+                manager.update({key: value for key, value in values.items() if value.strip()})
+                st.rerun()
+        provider = st.selectbox(tr("Stored key to delete", "要删除的本地密钥"),
+                                list(KEY_NAMES), format_func=PROVIDERS.__getitem__)
+        confirmed = st.checkbox(tr("Confirm delete local key", "确认删除本地密钥"))
+        if st.button(tr("Delete key", "删除密钥"), disabled=not confirmed):
+            manager.update({KEY_NAMES[provider]: None})
+            st.rerun()
+        with st.form("models"):
+            text_model = st.text_input(tr("Gemini text model", "Gemini 文本模型"), status["models"]["text"])
+            video_model = st.text_input(tr("Gemini video model", "Gemini 视频模型"), status["models"]["video"])
+            if st.form_submit_button(tr("Save models", "保存模型配置")):
+                manager.update({"GEMINI_MODEL": text_model, "GEMINI_VIDEO_MODEL": video_model})
+                st.rerun()
+        tested = st.selectbox(tr("Connection to test", "要测试的连接"), ("all", *KEY_NAMES),
+                              format_func=lambda key: PROVIDERS.get(key, tr("All configured services", "所有已配置服务")))
+        if st.button(tr("Run live connection test", "测试真实连接")):
+            st.json(manager.test(tested))
+    except (ValueError, OSError, SubprocessError):
+        st.error(tr("Could not update or test the local configuration.", "无法更新或测试本地配置。"))
+
+
+def integrations(manager, tr):
+    st.subheader(tr("Upstream · Send a request", "上游 · 提交检索请求"))
+    st.write(tr(
+        "Send a JSON request by CLI, call the Python package, or use the MCP run_research tool.",
+        "上游工具可以用 CLI 提交 JSON，调用 Python 包，或通过 MCP 使用 run_research 工具。",
+    ))
+    st.code("x2-research run INPUT/request.json --mock --json", language="powershell")
+    st.download_button(tr("Download request schema", "下载输入 Schema"),
+                       json.dumps(REQUEST.json_schema(), ensure_ascii=False, indent=2),
+                       file_name="research_request.schema.json", mime="application/json", on_click="ignore")
+    for request, name in ((BusinessRequest(only_new=True), "business_template.json"),
+                          (ContentRequest(only_new=True), "content_template.json")):
+        st.download_button(f"{tr('Download', '下载')} {name}", request.model_dump_json(indent=2),
+                           file_name=name, mime="application/json", on_click="ignore")
+
+    st.subheader(tr("Downstream · Read a task bundle", "下游 · 读取任务结果"))
+    st.write(tr(
+        "Email Marketing reads dealers.json. Video Production reads content.json and briefs.json. "
+        "Open Results and Exports to download the files for a job.",
+        "邮件营销读取 dealers.json。视频制作读取 content.json 和 briefs.json。"
+        "在「结果与导出」选中任务，就能下载对应文件和 manifest.json。",
+    ))
+    st.code(str(manager.settings().output_dir), language=None)
+    schemas = {"manifest": Manifest, "dealers": DealerResult, "content": ContentResult, "briefs": BriefResult}
+    selected = st.selectbox(tr("Output schema", "输出 Schema"), tuple(schemas))
+    st.download_button(tr("Download selected output schema", "下载所选输出 Schema"),
+                       json.dumps(schemas[selected].model_json_schema(), indent=2),
+                       file_name=f"{selected}.schema.json", mime="application/json", on_click="ignore")
+    guide = app_root() / "INTERFACE.md"
+    if guide.is_file():
+        st.download_button(tr("Download integration guide", "下载对接指南"), guide.read_bytes(),
+                           file_name=guide.name, mime="text/markdown", on_click="ignore")
+    else:
+        st.caption(tr("INTERFACE.md is included in the full distribution ZIP.", "完整分发 ZIP 中包含 INTERFACE.md。"))
+
+
+def show_progress(message, chinese):
+    if chinese:
+        for text, translated in PROGRESS.items():
+            if message.startswith(text):
+                message = translated + message[len(text):]
+                break
+    st.write(message)
+
+
+def run_form(section, manager, tr, chinese):
+    submitted = research_form(section, tr, chinese)
+    storage_key = f"last-{section}"
+    if submitted:
+        data, mock = submitted
+        try:
+            with st.status(tr("Running research", "正在检索"), expanded=True) as state:
+                result = run_research(data, mock=mock, config=manager.path,
+                                      progress=lambda message: show_progress(message, chinese))
+                state.update(label=tr(*STATUSES[result.status]), state="error" if result.status == "failed" else "complete")
+            st.session_state[storage_key] = result
+        except ValidationError:
+            st.session_state.pop(storage_key, None)
+            st.error(tr("Check the country code, topic and other parameters.", "请检查国家代码、主题和其他参数。"))
+    if st.session_state.get(storage_key) is not None:
+        result = st.session_state[storage_key]
+        if result.output_dir and result._manifest:
+            display_result(Path(result.output_dir), result._manifest, result.stats, tr)
+        else:
+            for error in result.errors:
+                st.error(tr(error.message, ERRORS.get(error.code, error.message)))
+
+
+def main():
+    st.set_page_config(page_title="X2 Research Engine", layout="wide")
+    chinese = st.sidebar.radio("语言 / Language", ("简体中文", "English"), key="ui-language") == "简体中文"
+
+    def tr(en, zh):
+        return zh if chinese else en
+
+    st.title("X2 Research Engine")
+    manager = ConfigManager()
+    section = st.radio(tr("Section", "功能"), tuple(SECTIONS), format_func=lambda key: tr(*SECTIONS[key]),
+                       horizontal=True, key="section")
+    if section == "config":
+        configuration(manager, tr)
+    elif section == "check":
+        st.json(manager.status())
+        st.caption(tr("Live connection tests are available in API Configuration.",
+                      "在「API 密钥配置」里可以测试真实连接。"))
+    elif section == "integrations":
+        integrations(manager, tr)
+    elif section == "results":
+        records = manifests(manager.settings().output_dir)
+        if not records:
+            st.info(tr("Run a research task to create an output bundle.", "先运行一次检索，结果会出现在这里。"))
+            return
+        directory, manifest = st.selectbox(
+            tr("Job", "任务"), records,
+            format_func=lambda pair: f"{tr(*SECTIONS[pair[1].task_type])} · "
+            f"{tr(*STATUSES[pair[1].status])} · {pair[1].job_id}",
+        )
+        item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
+        stats = json.loads(artifact(directory, manifest.files[item_file]).read_text(encoding="utf-8"))["stats"]
+        display_result(directory, manifest, stats, tr)
+    else:
+        run_form(section, manager, tr, chinese)

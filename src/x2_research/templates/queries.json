@@ -1,0 +1,65 @@
+{
+  "US": [
+    "United States",
+    [
+      "{industry} FPV dealer USA authorized retailer",
+      "{industry} FPV US hobby shop distribution"
+    ]
+  ],
+  "CA": [
+    "Canada",
+    [
+      "{industry} boutique drone FPV Canada revendeur",
+      "{industry} FPV Canada dealer wholesale"
+    ]
+  ],
+  "JP": [
+    "Japan",
+    [
+      "FPVドローン 販売店 {industry}",
+      "FPV ドローン 卸売 代理店 {industry}"
+    ]
+  ],
+  "DE": [
+    "Germany",
+    [
+      "FPV Drohnen Händler Deutschland {industry}",
+      "FPV Drohnen Großhandel Deutschland {industry}"
+    ]
+  ],
+  "FR": [
+    "France",
+    [
+      "drone FPV revendeur France {industry}",
+      "drone FPV grossiste France {industry}"
+    ]
+  ],
+  "ES": [
+    "Spain",
+    [
+      "drones FPV tiendas España {industry}",
+      "distribuidor mayorista drones FPV España {industry}"
+    ]
+  ],
+  "KR": [
+    "South Korea",
+    [
+      "FPV 드론 판매점 한국 {industry}",
+      "FPV 드론 총판 도매 {industry}"
+    ]
+  ],
+  "GB": [
+    "United Kingdom",
+    [
+      "{industry} FPV UK specialist shop",
+      "{industry} FPV UK trade stockists"
+    ]
+  ],
+  "IT": [
+    "Italy",
+    [
+      "droni FPV rivenditori Italia {industry}",
+      "distributore grossista droni FPV Italia {industry}"
+    ]
+  ]
+}

@@ -1,0 +1,68 @@
+import json
+
+import httpx
+import pytest
+import respx
+
+from x2_research import research_business
+from x2_research.core.llm import Gemini
+from x2_research.providers.hunter import verifier_status
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ({"status": "valid"}, "verified"), ({"status": "valid", "accept_all": True}, "catch_all"),
+    ({"status": "accept_all"}, "catch_all"), ({"status": "unknown"}, "unknown"),
+    ({"result": "undeliverable"}, "invalid"), ({"status": "webmail"}, "risky"),
+])
+def test_hunter_status(raw, expected):
+    assert verifier_status(raw) == expected
+
+
+@respx.mock
+def test_live_business_with_fixture_endpoints(monkeypatch):
+    for name in ("TAVILY_API_KEY", "GEMINI_API_KEY", "HUNTER_API_KEY"):
+        monkeypatch.setenv(name, f"fictional-{name}-fixture")
+    hosts = ["a.example", "b.example", "c.example"]
+    respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": f"https://{host}/?utm_source=fixture"} for host in hosts]}))
+
+    def extract(request):
+        return httpx.Response(200, json={"results": [
+            {"url": url, "raw_content": "FPV dealer in Japan, 4 stores. ExampleBrand. " +
+             ("Sales at sales@a.example, owner@a.example" if "a.example" in url else "")}
+            for url in json.loads(request.content)["urls"]]})
+    respx.post("https://api.tavily.com/extract").mock(side_effect=extract)
+
+    def identify(self, text, prompt, model, **kw):
+        material = json.loads(text)
+        host = material["hostname"]
+        return model(
+            eligible=True, name="FPV Shop LLC" if host != "c.example" else "株式会社 FPV Tokyo",
+            business_type="dealer", brands=["ExampleBrand", "Invented Brand"],
+            eligibility_evidence=[{"quote": "FPV dealer in Japan", "source_url": material["pages"][0]["url"]}],
+            size_evidence=[{"metric": "stores", "count": 4, "quote": "4 stores.",
+                            "source_url": material["pages"][0]["url"]}],
+        )
+    monkeypatch.setattr(Gemini, "structured", identify)
+    search = respx.get("https://api.hunter.io/v2/domain-search").mock(return_value=httpx.Response(
+        200, json={"data": {"emails": [{"value": "someone@c.example"}, {"value": "info@c.example",
+                                      "sources": [{"uri": "https://c.example/contact"}]}]}}))
+    verify = respx.get("https://api.hunter.io/v2/email-verifier").mock(return_value=httpx.Response(
+        200, json={"data": {"status": "valid", "accept_all": True}}))
+    result = research_business({"country": "JP", "limit": 3})
+    assert result.status == "partial" and not result.is_mock
+    assert len(result.items) == 2
+    assert search.call_count == 1 and verify.call_count == 2
+    assert {r.email for r in result.items} == {"sales@a.example", "info@c.example"}
+    assert all(row.email_status == "catch_all" and row.size_level == "medium" for row in result.items)
+    assert all(row.brands == ["ExampleBrand"] for row in result.items)
+
+
+@respx.mock
+def test_empty_business_has_no_invented_results(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "fictional-tavily-fixture")
+    monkeypatch.setenv("GEMINI_API_KEY", "fictional-gemini-fixture")
+    respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={"results": []}))
+    result = research_business({"country": "JP", "limit": 2})
+    assert result.status == "failed" and result.items == [] and not result.is_mock
+    assert result.errors[0].code == "no_results"

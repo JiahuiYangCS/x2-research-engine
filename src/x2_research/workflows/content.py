@@ -1,0 +1,203 @@
+import json
+import re
+from datetime import timedelta
+
+from pydantic import BaseModel, Field
+
+from ..core.clean import domain, parse_date, stable_id
+from ..providers.youtube import video_url
+from ..schemas import Blueprint, Content, Moment
+from ..templates.prompts import VIDEO, VIDEO_RELEVANCE, WEB_CONTENT
+
+
+class Relevance(BaseModel):
+    relevant_ids: list[str]
+
+
+class WebDescription(BaseModel):
+    relevant: bool
+    content_type: str | None = None
+    title: str | None = None
+    creator: str | None = None
+    published_at: str | None = None
+    date_evidence: str | None = None
+
+
+class VideoDescription(BaseModel):
+    media_observed: bool
+    topic: str | None = None
+    hook: str | None = None
+    visual_style: str | None = None
+    camera_techniques: list[str] = Field(default_factory=list)
+    editing_style: str | None = None
+    audio_style: str | None = None
+    narrative_structure: str | None = None
+    key_moments: list[Moment] = Field(default_factory=list)
+    creative_insights: list[str] = Field(default_factory=list)
+    original_content_ideas: list[str] = Field(default_factory=list)
+    product_presentation: str | None = None
+    potential_appeal: list[str] = Field(default_factory=list)
+
+
+def matches(req, kind):
+    if req.content_type == "all":
+        return True
+    if req.content_type == "short_video":
+        return kind in ("short_video", "short_video_candidate")
+    return kind == req.content_type
+
+
+def youtube_items(req, ctx, cutoff):
+    has_model = ctx.available("gemini")
+    history = ctx.history
+    searches = (("date", 1), ("viewCount", 1)) if history and history.previous_runs else (("viewCount", 2),)
+    seen = set()
+    items = []
+    for order, page_count in searches:
+        pages = ctx.youtube.search(req.topic, cutoff, max(10, req.limit * 2), order=order, pages=page_count)
+        while (ids := ctx.call(lambda: next(pages, None))) is not None:
+            new_ids = [code for code in ids if code not in seen]
+            seen.update(new_ids)
+            new_ids = [code for code in new_ids if not history or not history.repeated(video_url(code), history.urls)]
+            videos = ctx.call(lambda: ctx.youtube.videos(new_ids, req.topic, ctx.now), [])
+            eligible = [row for row in videos if row.published_at and cutoff <= row.published_at <= ctx.now
+                        and matches(req, row.content_type)]
+            if not eligible:
+                continue
+            data = {"topic": req.topic, "notes": req.notes, "videos": [
+                {"id": str(row.content_id), "title": row.title, "description": (row.description or "")[:500]}
+                for row in eligible]}
+            relevant = ctx.call(lambda: ctx.gemini.structured(
+                json.dumps(data, ensure_ascii=False), VIDEO_RELEVANCE, Relevance)) if has_model else None
+            if relevant is not None:
+                accepted = set(relevant.relevant_ids)
+                items.extend(row for row in eligible if str(row.content_id) in accepted)
+            else:
+                # Conservative fallback for a missing or unavailable model.
+                words = [word for word in re.findall(r"\w+", req.topic.casefold()) if len(word) >= 2]
+                items.extend(row for row in eligible if words and all(
+                    word in f"{row.title} {row.description or ''}".casefold() for word in words))
+    return sorted(items, key=lambda row: (row.views is not None, row.views or 0, row.published_at), reverse=True)
+
+
+def web_items(req, ctx, cutoff):
+    if not all([ctx.available("tavily"), ctx.available("gemini")]):
+        return []
+    sources = {}
+    suffixes = {
+        "article": ("blog article guide", "review article"),
+        "discussion": ("forum discussion", "community thread"),
+        "long_video": ("video full tutorial", "video guide"),
+        "short_video": ("short vertical video", "short clip"),
+        "all": ("article blog guide", "forum discussion"),
+    }
+    terms = suffixes[req.content_type]
+    if ctx.history and ctx.history.previous_runs:
+        alternatives = {
+            "article": ("field report", "blog case study", "written tutorial"),
+            "discussion": ("community Q&A", "user discussion board", "pilot experiences forum"),
+            "long_video": ("video walkthrough", "flight footage breakdown", "full video review"),
+            "short_video": ("vertical reel", "short-form clip", "60 second footage"),
+            "all": ("field report", "community Q&A", "blog case study"),
+        }
+        variants = alternatives[req.content_type]
+        terms = (terms[0], variants[(ctx.history.previous_runs - 1) % len(variants)])
+    for suffix in terms:
+        for page in ctx.call(lambda: ctx.tavily.search_web(f"{req.topic} {suffix}", min(20, req.limit * 2),
+                                                          days=req.days), []):
+            if domain(page.url) not in ("youtube.com", "youtu.be", "m.youtube.com"):
+                if not ctx.history or not ctx.history.repeated(page.url, ctx.history.urls):
+                    sources.setdefault(page.url, page)
+    results = []
+    candidates = list(sources)[:req.limit * 3]
+    for start in range(0, len(candidates), 15):
+        batch = candidates[start:start + 15]
+        for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
+            if page.failed or page.url not in sources or not page.text:
+                continue
+            ctx.progress("Verifying webpage relevance and date")
+            data = json.dumps({"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
+                               "body": page.text, "url": page.url}, ensure_ascii=False)
+            info = ctx.call(lambda: ctx.gemini.structured(data, WEB_CONTENT, WebDescription))
+            if not info or not info.relevant or info.content_type not in ("article", "discussion", "long_video", "short_video"):
+                continue
+            when = parse_date(info.published_at)
+            quote = " ".join((info.date_evidence or "").split())
+            if (not matches(req, info.content_type) or not when or not cutoff <= when <= ctx.now or
+                    not quote or quote not in " ".join(page.text.split()) or str(when.year) not in quote):
+                continue
+            title = sources[page.url].title or page.title
+            if not title and info.title and info.title in page.text:
+                title = info.title
+            if not title:
+                continue
+            creator = info.creator if info.creator and info.creator in page.text else None
+            results.append(Content(content_id=stable_id(page.url), platform="web", content_type=info.content_type,
+                                   title=title, url=page.url, creator=creator, published_at=when,
+                                   topic=req.topic, source_urls=[page.url], collected_at=ctx.now))
+    return sorted({row.url: row for row in results}.values(), key=lambda row: row.published_at, reverse=True)
+
+
+def analyze(item, ctx):
+    metadata = {"title": item.title, "description": item.description, "topic": item.topic}
+    # Limit media length independently of the number of analysis calls.
+    can_watch = item.platform == "youtube" and 0 < (item.duration_seconds or 0) <= 1200
+    observed = None
+    if can_watch and ctx.available("gemini"):
+        observed = ctx.call(lambda: ctx.gemini.structured(
+            json.dumps(metadata, ensure_ascii=False), VIDEO, VideoDescription, video_url=item.url))
+    if observed and observed.media_observed:
+        details = observed.model_dump(exclude={"media_observed"})
+        details["topic"] = details["topic"] or item.topic
+        details["key_moments"] = [moment for moment in details["key_moments"]
+                                  if valid_timestamp(moment["timestamp"], item.duration_seconds)]
+        item.analysis_status = "video_analyzed"
+        return Blueprint(content_id=item.content_id, url=item.url, analysis_status=item.analysis_status, **details)
+    ctx.problem("metadata_only", "Some requested videos could not be analyzed as media; metadata-only briefs were returned.",
+                "gemini" if can_watch else None)
+    item.analysis_status = "metadata_only"
+    return Blueprint(
+        content_id=item.content_id, url=item.url, analysis_status=item.analysis_status, topic=item.topic,
+        creative_insights=[f"Title only: {item.title}"] +
+        ([f"Description excerpt: {item.description[:400]}"] if item.description else []),
+    )
+
+
+def valid_timestamp(value, duration):
+    if not re.fullmatch(r"(?:\d+:)?\d{1,2}:[0-5]\d", value):
+        return False
+    total = 0
+    for component in value.split(":"):
+        total = total * 60 + int(component)
+    return duration is None or total <= duration
+
+
+def workflow(req, ctx):
+    if req.platform == "youtube" and req.content_type in ("article", "discussion"):
+        ctx.problem("incompatible_filter", "Choose web or all to search for articles or discussions.")
+        return
+    cutoff = ctx.now - timedelta(days=req.days)
+    youtube, web = [], []
+    if req.platform in ("youtube", "all") and req.content_type not in ("article", "discussion"):
+        if ctx.available("youtube"):
+            if ctx.history and ctx.history.previous_runs:
+                ctx.progress("Searching recent uploads and popular YouTube videos")
+            else:
+                ctx.progress("Searching YouTube by view count")
+            youtube = youtube_items(req, ctx, cutoff)
+    if req.platform in ("web", "all"):
+        ctx.progress("Searching recent public web content")
+        web = web_items(req, ctx, cutoff)
+    ctx.stats.update(youtube_candidates=len(youtube), web_candidates=len(web))
+    ctx.stats["ordering"] = "YouTube by API viewCount; web by verified date; separate platform groups"
+    if req.platform == "all" and youtube and web and req.limit >= 2:
+        youtube_slots = min(len(youtube), max((req.limit + 1) // 2, req.limit - len(web)))
+        ctx.items.extend(youtube[:youtube_slots] + web[:req.limit - youtube_slots])
+    else:
+        ctx.items.extend((youtube + web)[:req.limit])
+    candidates = [row for row in ctx.items if row.content_type not in ("article", "discussion")]
+    for index, row in enumerate(candidates[:req.analyze_top], 1):
+        ctx.progress(f"Analyzing video {index}/{min(req.analyze_top, len(candidates))}")
+        ctx.briefs.append(analyze(row, ctx))
+    ctx.stats["video_analyzed"] = sum(row.analysis_status == "video_analyzed" for row in ctx.briefs)
+    ctx.stats["metadata_only"] = sum(row.analysis_status == "metadata_only" for row in ctx.briefs)

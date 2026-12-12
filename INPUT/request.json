@@ -1,0 +1,9 @@
+{
+  "task_type": "business",
+  "country": "JP",
+  "industry": "FPV drone",
+  "business_type": "all",
+  "limit": 10,
+  "only_new": true,
+  "notes": ""
+}

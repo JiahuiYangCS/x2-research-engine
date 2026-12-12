@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "BusinessRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 10,
+          "maximum": 25,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "notes": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Notes",
+          "type": "string"
+        },
+        "only_new": {
+          "default": false,
+          "description": "Skip results already exported for this collection.",
+          "title": "Only New",
+          "type": "boolean"
+        },
+        "task_type": {
+          "const": "business",
+          "default": "business",
+          "title": "Task Type",
+          "type": "string"
+        },
+        "country": {
+          "default": "JP",
+          "pattern": "^[A-Z]{2}$",
+          "title": "Country",
+          "type": "string"
+        },
+        "industry": {
+          "default": "FPV drone",
+          "maxLength": 150,
+          "minLength": 1,
+          "title": "Industry",
+          "type": "string"
+        },
+        "business_type": {
+          "default": "all",
+          "enum": [
+            "all",
+            "dealer",
+            "distributor",
+            "agent",
+            "wholesaler",
+            "retailer"
+          ],
+          "title": "Business Type",
+          "type": "string"
+        },
+        "find_email": {
+          "default": true,
+          "title": "Find Email",
+          "type": "boolean"
+        },
+        "verify_email": {
+          "default": true,
+          "title": "Verify Email",
+          "type": "boolean"
+        }
+      },
+      "title": "BusinessRequest",
+      "type": "object"
+    },
+    "ContentRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 10,
+          "maximum": 25,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "notes": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Notes",
+          "type": "string"
+        },
+        "only_new": {
+          "default": false,
+          "description": "Skip results already exported for this collection.",
+          "title": "Only New",
+          "type": "boolean"
+        },
+        "task_type": {
+          "const": "content",
+          "default": "content",
+          "title": "Task Type",
+          "type": "string"
+        },
+        "topic": {
+          "default": "FPV drone",
+          "maxLength": 150,
+          "minLength": 1,
+          "title": "Topic",
+          "type": "string"
+        },
+        "platform": {
+          "default": "youtube",
+          "enum": [
+            "youtube",
+            "web",
+            "all"
+          ],
+          "title": "Platform",
+          "type": "string"
+        },
+        "days": {
+          "default": 30,
+          "enum": [
+            7,
+            30,
+            90
+          ],
+          "title": "Days",
+          "type": "integer"
+        },
+        "content_type": {
+          "default": "all",
+          "enum": [
+            "all",
+            "long_video",
+            "short_video",
+            "article",
+            "discussion"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "analyze_top": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Analyze Top",
+          "type": "integer"
+        }
+      },
+      "title": "ContentRequest",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "business": "#/$defs/BusinessRequest",
+      "content": "#/$defs/ContentRequest"
+    },
+    "propertyName": "task_type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/BusinessRequest"
+    },
+    {
+      "$ref": "#/$defs/ContentRequest"
+    }
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

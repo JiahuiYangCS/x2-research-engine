@@ -1,0 +1,313 @@
+{
+  "$defs": {
+    "Content": {
+      "additionalProperties": false,
+      "properties": {
+        "content_id": {
+          "format": "uuid",
+          "title": "Content Id",
+          "type": "string"
+        },
+        "platform": {
+          "enum": [
+            "youtube",
+            "web"
+          ],
+          "title": "Platform",
+          "type": "string"
+        },
+        "content_type": {
+          "enum": [
+            "video",
+            "long_video",
+            "short_video",
+            "short_video_candidate",
+            "article",
+            "discussion"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
+          "pattern": "^https?://",
+          "title": "Url",
+          "type": "string"
+        },
+        "creator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Creator"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "published_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published At"
+        },
+        "views": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Views"
+        },
+        "likes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Likes"
+        },
+        "comments": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comments"
+        },
+        "duration_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Seconds"
+        },
+        "channel_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Channel Id"
+        },
+        "thumbnail_url": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "pattern": "^https?://",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thumbnail Url"
+        },
+        "topic": {
+          "title": "Topic",
+          "type": "string"
+        },
+        "analysis_status": {
+          "default": "not_analyzed",
+          "enum": [
+            "not_analyzed",
+            "metadata_only",
+            "video_analyzed"
+          ],
+          "title": "Analysis Status",
+          "type": "string"
+        },
+        "source_urls": {
+          "items": {
+            "maxLength": 4096,
+            "pattern": "^https?://",
+            "type": "string"
+          },
+          "title": "Source Urls",
+          "type": "array"
+        },
+        "collected_at": {
+          "format": "date-time",
+          "title": "Collected At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content_id",
+        "platform",
+        "content_type",
+        "title",
+        "url",
+        "topic",
+        "source_urls",
+        "collected_at"
+      ],
+      "title": "Content",
+      "type": "object"
+    },
+    "JobError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "JobError",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "job_id": {
+      "format": "uuid",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "task_type": {
+      "const": "content",
+      "title": "Task Type",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "success",
+        "partial",
+        "failed",
+        "cancelled"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "collected_at": {
+      "format": "date-time",
+      "title": "Collected At",
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/Content"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "errors": {
+      "items": {
+        "$ref": "#/$defs/JobError"
+      },
+      "title": "Errors",
+      "type": "array"
+    },
+    "stats": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "title": "Stats",
+      "type": "object"
+    },
+    "is_mock": {
+      "default": false,
+      "title": "Is Mock",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "job_id",
+    "task_type",
+    "status",
+    "collected_at",
+    "items"
+  ],
+  "title": "ContentResult",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

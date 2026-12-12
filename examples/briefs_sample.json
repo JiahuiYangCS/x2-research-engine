@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "job_id": "ac45b023-00cc-4b21-a270-0c3fbfd56b48",
+  "task_type": "content",
+  "status": "success",
+  "collected_at": "2026-12-11T10:15:52.876406Z",
+  "items": [
+    {
+      "content_id": "f4307ac2-3464-51dc-a818-b364a9469648",
+      "url": "https://mock-media.example/youtube/1",
+      "analysis_status": "metadata_only",
+      "topic": "FPV drone",
+      "hook": null,
+      "visual_style": null,
+      "camera_techniques": [],
+      "editing_style": null,
+      "audio_style": null,
+      "narrative_structure": null,
+      "key_moments": [],
+      "creative_insights": [
+        "Mock title: Mock FPV drone long video"
+      ],
+      "original_content_ideas": [
+        "Demo idea: explain one flight technique using your own footage."
+      ],
+      "product_presentation": null,
+      "potential_appeal": []
+    },
+    {
+      "content_id": "9c693105-05db-50ae-b1cf-2539a1f5795a",
+      "url": "https://mock-media.example/youtube/2",
+      "analysis_status": "metadata_only",
+      "topic": "FPV drone",
+      "hook": null,
+      "visual_style": null,
+      "camera_techniques": [],
+      "editing_style": null,
+      "audio_style": null,
+      "narrative_structure": null,
+      "key_moments": [],
+      "creative_insights": [
+        "Mock title: Mock FPV drone short video candidate"
+      ],
+      "original_content_ideas": [
+        "Demo idea: explain one flight technique using your own footage."
+      ],
+      "product_presentation": null,
+      "potential_appeal": []
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "requested_count": 2,
+    "result_count": 2
+  },
+  "is_mock": true
+}

@@ -1,0 +1,76 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import dotenv_values
+
+KEY_NAMES = {
+    "tavily": "TAVILY_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "hunter": "HUNTER_API_KEY",
+    "youtube": "YOUTUBE_API_KEY",
+}
+MODEL_NAMES = ("GEMINI_MODEL", "GEMINI_VIDEO_MODEL")
+DEFAULT_MODEL = "gemini-3.8-flash"
+
+
+def app_root() -> Path:
+    override = os.environ.get("X2_RESEARCH_HOME")
+    if override:
+        return Path(override).expanduser().resolve()
+    checkout = Path(__file__).resolve().parents[2]
+    if (checkout / "INPUT").is_dir() and (checkout / "pyproject.toml").is_file():
+        return checkout
+    return Path.home() / ".x2-research"
+
+
+def config_path(path=None) -> Path:
+    return Path(path or os.environ.get("X2_RESEARCH_CONFIG") or Path.home() / ".x2-research" / ".env").expanduser().resolve()
+
+
+@dataclass(repr=False)
+class Settings:
+    path: Path
+    output_dir: Path
+    keys: dict[str, str]
+    model: str
+    video_model: str
+    video_timeout: int
+
+    @classmethod
+    def load(cls, path=None, output_dir=None):
+        path = config_path(path)
+        local = dotenv_values(path, interpolate=False, encoding="utf-8-sig") if path.is_file() else {}
+
+        def get(name, default=""):
+            return (os.environ.get(name, local.get(name)) or "").strip() or default
+
+        if output_dir is not None:
+            destination = Path(output_dir).expanduser()
+        elif (configured := get("OUTPUT_DIR")):
+            destination = Path(configured).expanduser()
+            if not destination.is_absolute():
+                destination = path.parent / destination
+        else:
+            destination = app_root() / "OUTPUT"
+        try:
+            timeout = int(get("X2_VIDEO_TIMEOUT", "180"))
+        except ValueError:
+            raise ValueError("X2_VIDEO_TIMEOUT must be an integer between 30 and 600.") from None
+        if not 30 <= timeout <= 600:
+            raise ValueError("X2_VIDEO_TIMEOUT must be between 30 and 600.")
+        model = get("GEMINI_MODEL", DEFAULT_MODEL)
+        return cls(path, destination.resolve(), {p: get(k) for p, k in KEY_NAMES.items()}, model,
+                   get("GEMINI_VIDEO_MODEL", model), timeout)
+
+    def redact(self, value):
+        if isinstance(value, str):
+            for key in self.keys.values():
+                if key:
+                    value = value.replace(key, "[REDACTED]")
+            return value
+        if isinstance(value, dict):
+            return {k: self.redact(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.redact(v) for v in value]
+        return value

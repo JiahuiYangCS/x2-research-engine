@@ -1,0 +1,166 @@
+import json
+from pathlib import Path
+import socket
+import subprocess
+import time
+import sys
+
+import anyio
+import httpx
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
+from streamlit.testing.v1 import AppTest
+
+from x2_research.config_manager import ConfigManager
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cli(*args, **kwargs):
+    return subprocess.run([sys.executable, "-X", "utf8", "-m", "x2_research.cli", *args],
+                          capture_output=True, text=True, encoding="utf-8", timeout=40, **kwargs)
+
+
+@pytest.mark.parametrize("kind", ["business", "content"])
+def test_cli_and_json_input(tmp_path, kind):
+    data = {"task_type": kind, "limit": 1}
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(data), encoding="utf-8-sig")
+    direct = cli("--mock", kind, "--limit", "1", "--json", cwd=tmp_path)
+    run = cli("run", str(path), "--mock", "--json", cwd=tmp_path)
+    assert direct.returncode == run.returncode == 0
+    assert "Loading offline" in run.stderr
+    assert json.loads(direct.stdout)["items"][0]["source_urls"]
+    assert json.loads(run.stdout)["manifest"]["result_count"] == 1
+    if kind == "content":
+        # A legacy console/pipe can decode JSON without losing Japanese text.
+        japanese = cli(kind, "--topic", "日本のドローン", "--mock", "--limit", "1", "--json")
+        japanese.stdout.encode("ascii")
+        assert json.loads(japanese.stdout)["items"][0]["topic"] == "日本のドローン"
+
+
+def test_cli_structured_error_and_status():
+    missing = cli("business", "--json")
+    assert missing.returncode == 1 and json.loads(missing.stdout)["errors"][0]["code"] == "missing_api_key"
+    invalid = cli("business", "--limit", "99", "--json")
+    assert invalid.returncode == 1 and json.loads(invalid.stdout)["errors"][0]["code"] == "input_error"
+    partial = cli("business", "--mock", "--limit", "10", "--json")
+    assert partial.returncode == 2 and json.loads(partial.stdout)["status"] == "partial"
+
+
+def test_config_save_replace_delete_and_shared_status(monkeypatch):
+    manager = ConfigManager()
+    key = "fictional-local-test-value"
+    manager.update({"GEMINI_API_KEY": key, "HUNTER_API_KEY": "fictional-hunter-test", "GEMINI_MODEL": "gemini-3.8-flash"})
+    manager.update({"GEMINI_API_KEY": "fictional-replacement-token"})
+    assert key not in manager.path.read_text()
+    assert manager.settings().keys["hunter"] == "fictional-hunter-test"
+    assert "fictional-replacement-token" not in cli("config", "status", "--json").stdout
+    monkeypatch.setenv("GEMINI_API_KEY", "fictional-env-override-token")
+    assert manager.status()["services"]["gemini"]["source"] == "environment"
+    manager.update({"GEMINI_API_KEY": None})
+    monkeypatch.delenv("GEMINI_API_KEY")
+    assert not manager.settings().keys["gemini"]
+    assert manager.settings().keys["hunter"]
+
+
+@pytest.mark.parametrize(("option", "extra"), [("1", "\n\n\n1\n\n\n\n"), ("2", "\n\n\n\n1\n0\n\n")])
+def test_tui_runs_both_workflows(option, extra):
+    choices = f"{option}\n\n\n{extra}y\nn\n0\n"
+    result = cli("menu", input=choices)
+    assert result.returncode == 0
+    assert "X2 Research Engine" in result.stdout
+    assert "Status: success; 1 records" in result.stdout
+
+
+def test_streamlit_two_forms_and_shared_config(monkeypatch):
+    manager = ConfigManager()
+    manager.update({"GEMINI_API_KEY": "fictional-streamlit-secret"})
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=12).run()
+
+    assert app.radio(key="section").label == "功能"
+    assert "日本 (JP)" in app.selectbox(key="business-country-list").options
+    assert "美国 (US)" in app.selectbox(key="business-country-list").options
+    app.sidebar.radio(key="ui-language").set_value("English").run()
+    assert app.radio(key="section").label == "Section"
+    for section in ("business", "content"):
+        app.radio(key="section").set_value(section).run()
+        assert app.checkbox(key=f"{section}-only-new").value is True
+        if section == "business":
+            app.selectbox(key="business-country-list").set_value("other").run()
+            next(field for field in app.text_input if field.label == "Two-letter ISO code").set_value("AU")
+        next(button for button in app.button if button.label == "Run Research").click().run()
+        assert not app.exception
+        assert len(app.dataframe) == 1
+        if section == "business":
+            assert set(app.dataframe[0].value["country"]) == {"AU"}
+    app.radio(key="section").set_value("config").run()
+    assert not app.exception
+    statuses = app.dataframe[0].value
+    assert "fictional-streamlit-secret" not in str(statuses)
+    assert statuses.loc[statuses["Service"] == "Google Gemini", "Configuration"].iloc[0] == "Configured"
+    app.radio(key="section").set_value("integrations").run()
+    assert not app.exception
+    assert any("dealers.json" in element.value for element in app.markdown)
+
+
+def test_mcp_stdio_tools_actual_protocol(tmp_path):
+    async def probe():
+        params = StdioServerParameters(command=sys.executable, args=[
+            "-m", "x2_research.mcp_server", "--output-dir", str(tmp_path / "mcp-output")])
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                tools = await session.list_tools()
+                assert {tool.name for tool in tools.tools} == {"find_distributors", "discover_content", "run_research"}
+                for name, kind in (("find_distributors", "business"), ("discover_content", "content"),
+                                   ("run_research", "content")):
+                    reply = await session.call_tool(name, {"request": {"task_type": kind, "limit": 1}, "mock": True})
+                    assert not reply.isError
+                    data = reply.structuredContent
+                    if "result" in data:
+                        data = data["result"]
+                    assert data["is_mock"] and data["status"] == "success"
+                    assert data["items"] and "output_dir" not in data
+    anyio.run(probe)
+
+
+def test_mcp_streamable_http_loopback(tmp_path):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    root = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen([
+        sys.executable, "-m", "x2_research.mcp_server", "--transport", "streamable-http",
+        "--port", str(port), "--output-dir", str(tmp_path / "http-output"),
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    async def call():
+        async with streamable_http_client(root + "/mcp") as (read, write, get_session_id):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await session.call_tool("find_distributors", {
+                    "request": {"country": "JP", "limit": 1}, "mock": True,
+                })
+                assert not result.isError and result.structuredContent["manifest"]["result_count"] == 1
+
+    try:
+        deadline = time.monotonic() + 12
+        while True:
+            try:
+                response = httpx.get(root + "/mcp", timeout=1)
+                if response.status_code < 500:
+                    break
+            except httpx.HTTPError:
+                pass
+            if process.poll() is not None or time.monotonic() >= deadline:
+                pytest.fail("MCP HTTP server did not start")
+            time.sleep(0.2)
+        anyio.run(call)
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=10)

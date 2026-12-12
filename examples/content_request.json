@@ -1,0 +1,8 @@
+{
+  "task_type": "content",
+  "topic": "FPV drone",
+  "platform": "all",
+  "days": 30,
+  "limit": 4,
+  "analyze_top": 2
+}
