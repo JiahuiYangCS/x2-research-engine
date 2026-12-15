@@ -3,7 +3,7 @@ from collections import Counter
 import streamlit as st
 from pydantic import TypeAdapter
 
-from .results import artifact
+from .results import artifact, read_items
 from .schemas import ResearchTraceEntry
 
 PROVIDER_LABELS = {"tavily": "Tavily", "gemini": "Google Gemini", "youtube": "YouTube Data API", "hunter": "Hunter"}

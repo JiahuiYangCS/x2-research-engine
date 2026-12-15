@@ -104,6 +104,9 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
         assert any("placeholders" in info.value for info in app.info)
         if section == "business":
             assert set(app.dataframe[0].value["country"]) == {"AU"}
+    app.radio(key="section").set_value("results").run()
+    assert not app.exception
+    assert any("Actual HTTP attempts" in entry.value and "Tavily 0" in entry.value for entry in app.caption)
     app.radio(key="section").set_value("config").run()
     assert not app.exception
     statuses = app.dataframe[0].value
