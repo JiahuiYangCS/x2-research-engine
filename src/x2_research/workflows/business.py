@@ -1,6 +1,6 @@
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel, Field
@@ -30,6 +30,7 @@ class EligibilityEvidence(BaseModel):
 
 
 class Identity(BaseModel):
+    hostname: str
     eligible: bool
     eligibility_evidence: list[EligibilityEvidence] = Field(default_factory=list)
     name: str | None = None
@@ -38,6 +39,41 @@ class Identity(BaseModel):
     phone: str | None = None
     brands: list[str] = Field(default_factory=list)
     size_evidence: list[Footprint] = Field(default_factory=list)
+
+
+class IdentityBatch(BaseModel):
+    candidates: list[Identity]
+
+
+def identify_candidates(req, ctx, pages_by_host):
+    hosts = [host for host, pages in pages_by_host.items() if pages]
+    for offset in range(0, len(hosts), 3):
+        batch = hosts[offset:offset + 3]
+        ctx.progress(f"Checking candidate {offset + 1}-{offset + len(batch)}/{len(hosts)}")
+        material = json.dumps({
+            "country": req.country, "industry": req.industry, "notes": req.notes,
+            "candidates": [{
+                "hostname": host,
+                "pages": [{"url": url, "text": page.text[:5500]}
+                          for url, page in list(pages_by_host[host].items())[:7]],
+            } for host in batch],
+        }, ensure_ascii=False)
+        # The batch has bounded hosts, pages and text per page. Allow the full JSON
+        # input so a quoted page cannot truncate the next candidate's evidence.
+        response = ctx.call(lambda: ctx.gemini.structured(material, BUSINESS, IdentityBatch,
+                                                           input_limit=len(material)))
+        if response is None:
+            if "gemini" in ctx.budget.blocked:
+                return
+            continue
+        counts = Counter(item.hostname for item in response.candidates)
+        by_host = {item.hostname: item for item in response.candidates if counts[item.hostname] == 1}
+        if counts != Counter(batch):
+            ctx.problem("invalid_model_output",
+                        "Gemini did not return one decision per candidate in a batch.", "gemini")
+        for host in batch:
+            if identity := by_host.get(host):
+                yield host, identity
 
 
 def chunks(items, size):
@@ -125,18 +161,12 @@ def workflow(req, ctx):
             if not page.failed and domain(page.url) in roots and page.text:
                 pages_by_url[page.url] = page
 
+    pages_by_host = {host: {url: page for url, page in pages_by_url.items() if domain(url) == host}
+                     for host in candidates}
     names = set()
-    for idx, host in enumerate(candidates, 1):
-        ctx.progress(f"Checking candidate {idx}/{len(candidates)}")
-        pages = {url: page for url, page in pages_by_url.items() if domain(url) == host}
-        if not pages:
-            continue
-        material = json.dumps({
-            "country": req.country, "industry": req.industry, "notes": req.notes, "hostname": host,
-            "pages": [{"url": url, "text": page.text[:5500]} for url, page in list(pages.items())[:7]],
-        }, ensure_ascii=False)
-        identity = ctx.call(lambda: ctx.gemini.structured(material, BUSINESS, Identity))
-        if not identity or not identity.eligible or not identity.name or not identity.business_type:
+    for host, identity in identify_candidates(req, ctx, pages_by_host):
+        pages = pages_by_host[host]
+        if not identity.eligible or not identity.name or not identity.business_type:
             continue
         grounded = False
         for item in identity.eligibility_evidence:

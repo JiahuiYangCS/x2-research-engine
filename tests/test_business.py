@@ -33,16 +33,19 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
             for url in json.loads(request.content)["urls"]]})
     respx.post("https://api.tavily.com/extract").mock(side_effect=extract)
 
+    batches = []
+
     def identify(self, text, prompt, model, **kw):
-        material = json.loads(text)
-        host = material["hostname"]
-        return model(
-            eligible=True, name="FPV Shop LLC" if host != "c.example" else "株式会社 FPV Tokyo",
-            business_type="dealer", brands=["ExampleBrand", "Invented Brand"],
-            eligibility_evidence=[{"quote": "FPV dealer in Japan", "source_url": material["pages"][0]["url"]}],
-            size_evidence=[{"metric": "stores", "count": 4, "quote": "4 stores.",
-                            "source_url": material["pages"][0]["url"]}],
-        )
+        candidates = json.loads(text)["candidates"]
+        batches.append([candidate["hostname"] for candidate in candidates])
+        return model(candidates=[{
+            "hostname": material["hostname"], "eligible": True,
+            "name": "FPV Shop LLC" if material["hostname"] != "c.example" else "株式会社 FPV Tokyo",
+            "business_type": "dealer", "brands": ["ExampleBrand", "Invented Brand"],
+            "eligibility_evidence": [{"quote": "FPV dealer in Japan", "source_url": material["pages"][0]["url"]}],
+            "size_evidence": [{"metric": "stores", "count": 4, "quote": "4 stores.",
+                               "source_url": material["pages"][0]["url"]}],
+        } for material in candidates])
     monkeypatch.setattr(Gemini, "structured", identify)
     search = respx.get("https://api.hunter.io/v2/domain-search").mock(return_value=httpx.Response(
         200, json={"data": {"emails": [{"value": "someone@c.example"}, {"value": "info@c.example",
@@ -52,6 +55,7 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
     result = research_business({"country": "JP", "limit": 3})
     assert result.status == "partial" and not result.is_mock
     assert len(result.items) == 2
+    assert batches == [hosts]
     assert search.call_count == 1 and verify.call_count == 2
     assert {r.email for r in result.items} == {"sales@a.example", "info@c.example"}
     assert all(row.email_status == "catch_all" and row.size_level == "medium" for row in result.items)

@@ -114,12 +114,15 @@ def test_live_business_rotates_queries_and_avoids_extracting_seen_domains(monkey
         return httpx.Response(200, json={"results": [
             {"url": url, "raw_content": "FPV dealer operating in Japan."} for url in urls]})
 
-    def model_response(self, text, prompt, model):
-        data = json.loads(text)
-        company = "Second FPV" if data["hostname"] == "second.example" else "First FPV"
-        return model(eligible=True, name=company, business_type="dealer", eligibility_evidence=[
-            {"quote": "FPV dealer operating in Japan.", "source_url": data["pages"][0]["url"]},
-        ])
+    def model_response(self, text, prompt, model, **kwargs):
+        return model(candidates=[{
+            "hostname": data["hostname"], "eligible": True,
+            "name": "Second FPV" if data["hostname"] == "second.example" else "First FPV",
+            "business_type": "dealer",
+            "eligibility_evidence": [
+                {"quote": "FPV dealer operating in Japan.", "source_url": data["pages"][0]["url"]},
+            ],
+        } for data in json.loads(text)["candidates"]])
 
     respx.post("https://api.tavily.com/search").mock(side_effect=search)
     respx.post("https://api.tavily.com/extract").mock(side_effect=extract)

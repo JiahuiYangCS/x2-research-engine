@@ -1,5 +1,7 @@
 BUSINESS = (
-    "Identify the business behind the candidate hostname. Include it only with evidence of an actual "
+    "Evaluate every candidate independently. Return one decision per candidate, repeat its exact hostname, "
+    "and use only that candidate's pages as evidence. Mark rejected candidates ineligible. "
+    "Identify the business behind each candidate hostname. Include it only with evidence of an actual "
     "business based in the requested country or an official local operation, and selling the requested "
     "industry products. Shipping to a country alone is insufficient. Pick the primary sales type. "
     "Reject marketplaces, directories, review sites, and brand lists themselves. Product listings may "

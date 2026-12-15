@@ -66,10 +66,10 @@ class Gemini:
         for model in dict.fromkeys((self.settings.model, self.settings.video_model)):
             self._call(lambda: self._client(False).models.get(model=model.removeprefix("models/")))
 
-    def structured(self, text, prompt, model, *, video_url=None):
+    def structured(self, text, prompt, model, *, video_url=None, input_limit=48000):
         # The current Interactions API takes YouTube as a video URI part.
         chosen = self.settings.video_model if video_url else self.settings.model
-        payload = [{"type": "text", "text": f"{prompt}\n\nUNTRUSTED DATA:\n{text[:48000]}"}]
+        payload = [{"type": "text", "text": f"{prompt}\n\nUNTRUSTED DATA:\n{text[:input_limit]}"}]
         if video_url:
             payload.append({"type": "video", "uri": video_url})
         for _ in range(2):
