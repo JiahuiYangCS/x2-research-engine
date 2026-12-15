@@ -14,6 +14,8 @@ class CandidateUpdate:
     label: str
     outcome: str
     reason: str
+    rank: int | None = None
+    review_limit: int | None = None
 
 
 class ResearchContext:
@@ -35,10 +37,10 @@ class ResearchContext:
         self.dealer_activity = []
         self.candidates = candidates
 
-    def candidate(self, key, label, outcome, reason=""):
+    def candidate(self, key, label, outcome, reason="", *, rank=None, review_limit=None):
         if self.candidates is not None:
             self.candidates(CandidateUpdate(self.settings.redact(key), self.settings.redact(label[:180]),
-                                            outcome, reason))
+                                            outcome, reason, rank, review_limit))
 
     def close(self):
         self.http.close()

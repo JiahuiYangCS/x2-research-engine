@@ -180,9 +180,11 @@ def workflow(req, ctx):
                 hosts[host].append(page.url)
                 ctx.candidate(host, host, "found", "search_result")
     # Give domains that surfaced across multiple queries priority.
-    candidates = sorted(hosts, key=lambda host: len(hosts[host]), reverse=True)[:req.limit * 3]
-    for host in hosts.keys() - set(candidates):
-        ctx.candidate(host, host, "excluded", "candidate_limit")
+    review_limit = req.limit * 3
+    ranked_hosts = sorted(hosts, key=lambda host: len(hosts[host]), reverse=True)
+    candidates = ranked_hosts[:review_limit]
+    for rank, host in enumerate(ranked_hosts[review_limit:], start=review_limit + 1):
+        ctx.candidate(host, host, "pending", "candidate_limit", rank=rank, review_limit=review_limit)
     ctx.stats["candidate_domains"] = len(candidates)
     ctx.progress(f"Candidate domains selected for page retrieval: {len(candidates)}")
     if not candidates:

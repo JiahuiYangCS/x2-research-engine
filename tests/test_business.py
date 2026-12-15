@@ -89,3 +89,19 @@ def test_empty_business_has_no_invented_results(monkeypatch):
     result = research_business({"country": "JP", "limit": 2})
     assert result.status == "failed" and result.items == [] and not result.is_mock
     assert result.errors[0].code == "no_results"
+
+
+@respx.mock
+def test_candidates_outside_review_limit_are_not_marked_rejected(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "fictional-tavily-fixture")
+    monkeypatch.setenv("GEMINI_API_KEY", "fictional-gemini-fixture")
+    respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": f"https://{site}.example/"} for site in ("a", "b", "c", "d")],
+    }))
+    respx.post("https://api.tavily.com/extract").mock(return_value=httpx.Response(200, json={"results": []}))
+    updates = {}
+    research_business({"limit": 1}, candidates=lambda event: updates.update({event.key: event}))
+    candidate = updates["d.example"]
+    assert (candidate.outcome, candidate.reason, candidate.rank, candidate.review_limit) == (
+        "pending", "candidate_limit", 4, 3,
+    )

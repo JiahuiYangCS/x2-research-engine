@@ -126,6 +126,20 @@ def test_streamlit_live_only_deployment(monkeypatch):
     assert app.radio(key="business-mode").value == "live"
 
 
+def test_streamlit_explains_candidate_review_limit():
+    app = AppTest.from_string("""
+from x2_research.core.context import CandidateUpdate
+from x2_research.web import show_candidate_table
+
+event = CandidateUpdate("dealer.example", "Dealer", "pending", "candidate_limit", 31, 30)
+show_candidate_table({event.key: event}, lambda en, zh: zh)
+""").run()
+    row = app.dataframe[0].value.iloc[0]
+    assert row["状态"] == "未核验"
+    assert row["原因"] == "排在第 31 位，本轮只安排前 30 个候选核验。"
+    assert any("排除 0 · 未核验 1" in entry.value for entry in app.caption)
+
+
 def test_mcp_stdio_tools_actual_protocol(tmp_path):
     async def probe():
         params = StdioServerParameters(command=sys.executable, args=[

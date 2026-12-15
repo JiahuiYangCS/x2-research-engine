@@ -104,7 +104,7 @@ CANDIDATE_REASONS = {
     "history": ("Matches an earlier result", "与历史结果重复"),
     "duplicate": ("Same company already found in this run", "本轮已找到同一家公司"),
     "directory": ("Directory, marketplace, or social platform", "属于目录、平台或社交网站"),
-    "candidate_limit": ("Outside the candidate review budget", "超出本轮候选核验范围"),
+    "candidate_limit": ("Found; not reached within this run's review limit", "已搜到，排在本轮核验名额之后"),
     "result_limit": ("Outside the requested result limit", "超出本轮返回上限"),
     "page_unavailable": ("No readable source page", "没有可核验的网页正文"),
     "verification_unavailable": ("Verification service did not return usable evidence", "核验服务未返回可用结果"),
@@ -383,7 +383,7 @@ def show_research_scope(data, settings, mock, tr):
     discovery = tr("new results only", "只返回新发现") if data["only_new"] else tr(
         "include previously seen results", "允许返回已见结果")
     limit = data["limit"]
-    st.text(tr(f"{scope} · Up to {limit} results · {discovery}", f"{scope} · 本轮最多 {limit} 条 · {discovery}"))
+    st.text(tr(f"{scope} · Up to {limit} results · {discovery}", f"{scope} · 本轮最多返回 {limit} 条 · {discovery}"))
     if data["task_type"] == "business":
         country, industry = data["country"], settings.redact(data["industry"])
         kind = tr(*BUSINESS_TYPES[data["business_type"]])
@@ -394,6 +394,11 @@ def show_research_scope(data, settings, mock, tr):
         st.text(tr(
             f"Topic {topic} · {platform} · {kind} · Last {days} days · Analyze up to {analyze_top} videos",
             f"主题 {topic} · {platform} · {kind} · 最近 {days} 天 · 最多分析 {analyze_top} 个视频",
+        ))
+    if not mock and (data["task_type"] == "business" or data["platform"] in ("web", "all")):
+        st.caption(tr(
+            f"Up to {limit * 3} website candidates can enter review this run.",
+            f"本轮最多安排 {limit * 3} 个网站候选进入核验。",
         ))
 
 
@@ -422,13 +427,22 @@ def show_candidate_table(events, tr, result=None):
     labels = (tr("Candidate", "候选"), tr("Status", "状态"), tr("Reason", "原因"))
     rows = []
     counts = Counter()
+    capped = 0
     for event in events.values():
         outcome, reason = event.outcome, event.reason
         if result is not None and outcome in ("found", "checking"):
             outcome = "pending"
             reason = "result_limit" if len(result.items) >= result.stats["requested_count"] else "unfinished"
         detail = tr(*CANDIDATE_REASONS.get(reason, ("", "")))
-        if outcome == "excluded" and reason in ("business_evidence", "relevance"):
+        if reason == "candidate_limit":
+            capped += 1
+            if event.rank is not None and event.review_limit is not None:
+                detail = tr(f"Queue position {event.rank}. Only the first {event.review_limit} candidates were selected for review.",
+                            f"排在第 {event.rank} 位，本轮只安排前 {event.review_limit} 个候选核验。")
+        elif outcome == "pending" and reason == "result_limit":
+            detail = tr("The result limit was reached before this candidate was reviewed.",
+                        "已达到本轮返回上限，这条候选还没有核验。")
+        elif outcome == "excluded" and reason in ("business_evidence", "relevance"):
             detail = (tr("Insufficient evidence for the target market and product sales", "缺少目标市场或销售证据")
                       if reason == "business_evidence" else tr("Topic match could not be confirmed", "未通过主题相关性筛选"))
         elif outcome == "unavailable" and reason == "video_details":
@@ -436,12 +450,19 @@ def show_candidate_table(events, tr, result=None):
         counts[outcome] += 1
         rows.append(dict(zip(labels, (event.label, tr(*CANDIDATE_OUTCOMES[outcome]), detail))))
     if rows:
-        kept, excluded, unavailable = (counts[key] for key in ("kept", "excluded", "unavailable"))
+        kept, excluded, unavailable, pending = (counts[key] for key in ("kept", "excluded", "unavailable", "pending"))
         st.caption(tr(
-            f"Candidates seen {len(rows)} · Kept {kept} · Excluded {excluded} · Could not verify {unavailable}",
-            f"已看到 {len(rows)} 个候选 · 保留 {kept} · 排除 {excluded} · 未能核验 {unavailable}",
+            f"Candidates seen {len(rows)} · Kept {kept} · Excluded {excluded} · Not checked {pending} · Could not verify {unavailable}",
+            f"已看到 {len(rows)} 个候选 · 保留 {kept} · 排除 {excluded} · 未核验 {pending} · 未能核验 {unavailable}",
         ))
-        st.dataframe(rows, hide_index=True, height=min(300, 40 + 34 * len(rows)))
+        if capped:
+            st.caption(tr(
+                "Queue position indicates review order. Increase the per-run result limit to review more candidates.",
+                "这里的顺序是核验顺序。想让更多候选进入核验，可以调高「每次最多返回几条」。",
+            ))
+        st.dataframe(rows, hide_index=True, height=min(300, 40 + 34 * len(rows)), column_config={
+            labels[2]: st.column_config.TextColumn(labels[2], width="large"),
+        })
 
 
 def run_with_progress(data, settings, mock, output_dir, tr, chinese):

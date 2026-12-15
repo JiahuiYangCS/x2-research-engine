@@ -137,9 +137,12 @@ def web_items(req, ctx, cutoff):
                 else:
                     ctx.candidate(page.url, page.title or domain(page.url), "excluded", "history")
     results = []
-    candidates = list(sources)[:req.limit * 3]
-    for url in sources.keys() - set(candidates):
-        ctx.candidate(url, sources[url].title or domain(url), "excluded", "candidate_limit")
+    review_limit = req.limit * 3
+    ranked_urls = list(sources)
+    candidates = ranked_urls[:review_limit]
+    for rank, url in enumerate(ranked_urls[review_limit:], start=review_limit + 1):
+        ctx.candidate(url, sources[url].title or domain(url), "pending", "candidate_limit",
+                      rank=rank, review_limit=review_limit)
     ctx.progress(f"Web pages selected for retrieval with Tavily: {len(candidates)}")
     checked = 0
     for start in range(0, len(candidates), 15):
