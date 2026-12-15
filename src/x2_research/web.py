@@ -34,6 +34,7 @@ STATUSES = {
     "failed": ("Failed", "失败"), "cancelled": ("Cancelled", "已取消"),
 }
 PROVIDERS = {"tavily": "Tavily", "gemini": "Google Gemini", "hunter": "Hunter", "youtube": "YouTube Data API"}
+LOCAL_ADDRESSES = ("localhost", "127.0.0.1", "::1")
 PROGRESS = {
     "Checking previous output bundles": "正在检查历史任务",
     "Loading offline demonstration data": "正在加载离线演示数据",
@@ -124,10 +125,11 @@ def select_country(tr, chinese):
     return country
 
 
-def research_form(kind, tr, chinese):
+def research_form(kind, tr, chinese, *, live_default=False):
     country = select_country(tr, chinese) if kind == "business" else None
     with st.form(kind):
-        mode = st.radio(tr("Mode", "模式"), ("mock", "live"), horizontal=True, key=f"{kind}-mode",
+        mode = st.radio(tr("Mode", "模式"), ("mock", "live"), index=int(live_default),
+                        horizontal=True, key=f"{kind}-mode",
                         format_func=lambda value: tr("Mock Mode", "模拟模式") if value == "mock"
                         else tr("Live Mode", "实查模式"))
         params = {"task_type": kind}
@@ -179,7 +181,7 @@ def configuration(manager, tr):
     ], hide_index=True)
     st.caption(tr(f"Gemini video request timeout · {status['video_timeout_seconds']} seconds",
                   f"Gemini 视频请求超时 · {status['video_timeout_seconds']} 秒"))
-    if st.get_option("server.address") not in ("localhost", "127.0.0.1", "::1"):
+    if st.get_option("server.address") not in LOCAL_ADDRESSES:
         st.info(tr("Use the local CLI or TUI to manage keys on this deployment.",
                    "此部署的密钥请通过本机命令行或终端菜单管理。"))
         return
@@ -257,7 +259,15 @@ def show_progress(message, chinese):
 
 
 def run_form(section, manager, tr, chinese):
-    submitted = research_form(section, tr, chinese)
+    live_default = False
+    if st.get_option("server.address") in LOCAL_ADDRESSES:
+        try:
+            keys = manager.settings().keys
+            search_provider = "tavily" if section == "business" else "youtube"
+            live_default = bool(keys[search_provider] and keys["gemini"])
+        except ValueError:
+            pass
+    submitted = research_form(section, tr, chinese, live_default=live_default)
     storage_key = f"last-{section}"
     if submitted:
         data, mock = submitted
