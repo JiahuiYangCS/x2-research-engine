@@ -50,7 +50,7 @@ x2-research doctor --json
 | `GEMINI_API_KEY` | 结构化提取、相关性与视频理解。只配 YouTube 时可保留关键词匹配的部分结果 |
 | `HUNTER_API_KEY` | 可选。补充公开通用业务邮箱并验证 |
 | `YOUTUBE_API_KEY` | YouTube 搜索、详情和原始统计 |
-| `GEMINI_MODEL` / `GEMINI_VIDEO_MODEL` | 默认 `gemini-3.8-flash`。可独立替换 |
+| `GEMINI_MODEL` / `GEMINI_VIDEO_MODEL` | 默认 `gemini-3.5-flash-lite`。可独立替换 |
 | `OUTPUT_DIR` / `X2_VIDEO_TIMEOUT` | 可选。相对输出路径以配置文件目录为准。Gemini 单次视频分析请求默认超时 180 秒，重试时总耗时可能更长 |
 
 `x2-research config status` 查看状态；`config set gemini` 隐藏输入；`config all` 批量配置；`config delete hunter` 删除本地值；`config models --text-model MODEL --video-model MODEL` 设置模型；`doctor --test all` 显式测试。连接测试会发请求，可能占用额度。

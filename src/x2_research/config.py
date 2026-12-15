@@ -11,7 +11,7 @@ KEY_NAMES = {
     "youtube": "YOUTUBE_API_KEY",
 }
 MODEL_NAMES = ("GEMINI_MODEL", "GEMINI_VIDEO_MODEL")
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
 def app_root() -> Path:
