@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from uuid import UUID
 
+from .core.clean import parse_date
 from .schemas import Manifest
 
 
@@ -32,6 +33,18 @@ def artifact(directory, relative):
 
 def read_items(path):
     return json.loads(path.read_text(encoding="utf-8"))["items"]
+
+
+def result_timestamp(record):
+    directory, manifest = record
+    filename = "dealers.json" if manifest.task_type == "business" else "content.json"
+    try:
+        data = json.loads(artifact(directory, manifest.files[filename]).read_text(encoding="utf-8"))
+        if collected := parse_date(data.get("collected_at")):
+            return collected.timestamp()
+    except (OSError, ValueError, KeyError, AttributeError):
+        pass
+    return directory.stat().st_mtime
 
 
 def read_optional_items(directory, manifest, filename, model):

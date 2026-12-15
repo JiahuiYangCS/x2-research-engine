@@ -18,7 +18,7 @@ from .countries import MARKETS, market_label
 from .dealer_archive import ArchiveError
 from .dealer_book import dealer_book
 from .engine import run_research
-from .results import artifact, manifests, read_items
+from .results import artifact, manifests, read_items, result_timestamp
 from .schemas import (
     REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerResult, Manifest,
 )
@@ -750,7 +750,7 @@ def main():
             for directory, manifest in manifests(archive.output_dir):
                 by_job[manifest.job_id] = (directory, manifest)
             records = list(by_job.values())
-            records.sort(key=lambda row: row[0].stat().st_mtime, reverse=True)
+            records.sort(key=result_timestamp, reverse=True)
             archive_roots = (archive.output_dir, output_dir)
         if not records:
             st.info(tr("Run a research task to create an output bundle.", "先运行一次检索，结果会出现在这里。"))
