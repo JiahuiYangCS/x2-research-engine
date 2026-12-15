@@ -87,6 +87,8 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
     assert app.radio(key="section").label == "Section"
     for section in ("business", "content"):
         app.radio(key="section").set_value(section).run()
+        assert app.radio(key=f"{section}-mode").options == ["Mock Mode"]
+        assert any("To run a live search" in info.value for info in app.info)
         assert app.checkbox(key=f"{section}-only-new").value is True
         if section == "business":
             app.selectbox(key="business-country-list").set_value("other").run()

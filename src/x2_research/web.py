@@ -125,10 +125,11 @@ def select_country(tr, chinese):
     return country
 
 
-def research_form(kind, tr, chinese, *, live_default=False):
+def research_form(kind, tr, chinese, *, live_available, live_default):
     country = select_country(tr, chinese) if kind == "business" else None
+    modes = ("mock", "live") if live_available else ("mock",)
     with st.form(kind):
-        mode = st.radio(tr("Mode", "模式"), ("mock", "live"), index=int(live_default),
+        mode = st.radio(tr("Mode", "模式"), modes, index=int(live_default),
                         horizontal=True, key=f"{kind}-mode",
                         format_func=lambda value: tr("Mock Mode", "模拟模式") if value == "mock"
                         else tr("Live Mode", "实查模式"))
@@ -259,15 +260,22 @@ def show_progress(message, chinese):
 
 
 def run_form(section, manager, tr, chinese):
-    live_default = False
-    if st.get_option("server.address") in LOCAL_ADDRESSES:
-        try:
-            keys = manager.settings().keys
-            search_provider = "tavily" if section == "business" else "youtube"
-            live_default = bool(keys[search_provider] and keys["gemini"])
-        except ValueError:
-            pass
-    submitted = research_form(section, tr, chinese, live_default=live_default)
+    local = st.get_option("server.address") in LOCAL_ADDRESSES
+    try:
+        keys = manager.settings().keys
+    except ValueError:
+        st.error(tr("Review the local configuration in API Configuration.", "请在「API 密钥配置」核对运行配置。"))
+        return
+    web_available = bool(keys["tavily"] and keys["gemini"])
+    youtube_available = bool(keys["youtube"])
+    live_available = web_available if section == "business" else web_available or youtube_available
+    live_default = local and (web_available if section == "business" else youtube_available and bool(keys["gemini"]))
+    if not live_available:
+        st.info(tr(
+            "This instance is ready for sample data. To run a live search, configure its API keys.",
+            "此页面可检索演示数据。实查需要为当前运行环境配置 API Key。",
+        ))
+    submitted = research_form(section, tr, chinese, live_available=live_available, live_default=live_default)
     storage_key = f"last-{section}"
     if submitted:
         data, mock = submitted
