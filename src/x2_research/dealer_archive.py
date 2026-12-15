@@ -1,0 +1,124 @@
+import hashlib
+import hmac
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .config_manager import restrict_file
+from .results import artifact, manifests
+from .schemas import BusinessRequest, DealerResult
+
+GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+ARCHIVE_FILES = {"request.json", "dealers.json", "dealers.csv", "manifest.json",
+                 "dealer_activity.json", "dealer_candidates.json", "research_trace.json"}
+
+
+class ArchiveError(Exception):
+    pass
+
+
+class DealerArchive:
+    def __init__(self, workspace: Path, repository: str, private_key: str):
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
+            raise ArchiveError("Invalid archive repository configuration.")
+        self.workspace = workspace
+        self.output_dir = workspace / "jobs"
+        self.repository = repository
+        self.private_key = private_key
+
+    def _git(self, *arguments, cwd=None):
+        with tempfile.TemporaryDirectory(prefix="x2-archive-ssh-") as folder:
+            folder = Path(folder)
+            key_path = folder / "identity"
+            key_path.write_bytes((self.private_key.rstrip() + "\n").encode("ascii"))
+            restrict_file(key_path)
+            known_hosts = folder / "known_hosts"
+            known_hosts.write_text(GITHUB_HOST_KEY, encoding="ascii")
+            config = folder / "ssh_config"
+            config.write_text(
+                "Host x2-archive\n  HostName ssh.github.com\n  User git\n  Port 443\n"
+                "  HostKeyAlias github.com\n  HostKeyAlgorithms ssh-ed25519\n"
+                "  StrictHostKeyChecking yes\n  BatchMode yes\n  IdentitiesOnly yes\n  ConnectTimeout 10\n"
+                f'  IdentityFile "{key_path.as_posix()}"\n  UserKnownHostsFile "{known_hosts.as_posix()}"\n',
+                encoding="utf-8",
+            )
+            environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0",
+                           "GIT_SSH_COMMAND": shlex.join(("ssh", "-F", config.as_posix()))}
+            try:
+                return subprocess.run(
+                    ["git", "-c", "user.name=X2 Research Archive", "-c", "user.email=archive@xpow2.invalid", *arguments],
+                    cwd=cwd or self.workspace, env=environment, capture_output=True, timeout=35, check=False,
+                ).returncode
+            except (OSError, subprocess.TimeoutExpired):
+                raise ArchiveError("The archive connection failed.") from None
+
+    def open(self):
+        if (self.workspace / ".git").is_dir():
+            return
+        self.workspace.parent.mkdir(parents=True, exist_ok=True)
+        # Clone into a temporary sibling so an interrupted download does not leave an unusable workspace.
+        with tempfile.TemporaryDirectory(prefix=".archive-", dir=self.workspace.parent) as folder:
+            checkout = Path(folder) / "checkout"
+            if self._git("clone", "--branch", "main", f"x2-archive:{self.repository}.git", str(checkout),
+                         cwd=self.workspace.parent):
+                raise ArchiveError("The private archive could not be opened.")
+            checkout.rename(self.workspace)
+
+    def refresh(self):
+        if self._git("pull", "--rebase", "origin", "main"):
+            raise ArchiveError("The private archive could not be refreshed.")
+
+    def publish(self):
+        if self._git("add", "--", "jobs"):
+            raise ArchiveError("The dealer results could not be staged.")
+        pending = self._git("diff", "--cached", "--quiet")
+        if pending == 1:
+            if self._git("commit", "-m", "Save dealer research"):
+                raise ArchiveError("The dealer results could not be committed.")
+        elif pending != 0:
+            raise ArchiveError("The archive changes could not be checked.")
+        for _ in range(2):
+            self.refresh()
+            if self._git("push", "origin", "HEAD:main") == 0:
+                return
+        raise ArchiveError("The archive was not saved remotely.")
+
+
+def archive_access_matches(code: str, expected_hash: str) -> bool:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", code):
+        return False
+    return hmac.compare_digest(hashlib.sha256(code.encode("ascii")).hexdigest(), expected_hash)
+
+
+def import_local_dealers(source: Path, destination: Path) -> int:
+    imported = 0
+    for directory, manifest in manifests(source):
+        if manifest.task_type != "business" or manifest.is_mock:
+            continue
+        target = destination / directory.name
+        if target.exists():
+            continue
+        try:
+            BusinessRequest.model_validate_json(artifact(directory, manifest.files["request.json"]).read_bytes())
+            result = DealerResult.model_validate_json(artifact(directory, manifest.files["dealers.json"]).read_bytes())
+            if (result.job_id != manifest.job_id or result.is_mock or
+                    any(name not in ARCHIVE_FILES or name != file for name, file in manifest.files.items())):
+                continue
+            files = [artifact(directory, file) for file in manifest.files.values()]
+            if any(not file.is_file() or file.is_symlink() for file in files):
+                continue
+        except (OSError, KeyError, ValueError):
+            continue
+        destination.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".import-", dir=destination) as folder:
+            prepared = Path(folder) / "job"
+            prepared.mkdir()
+            for file in files:
+                shutil.copy2(file, prepared / file.name)
+            prepared.rename(target)
+        imported += 1
+    return imported

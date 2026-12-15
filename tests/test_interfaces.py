@@ -155,16 +155,17 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected(tmp_path):
     now = utcnow()
     request = BusinessRequest()
 
-    def save(host, name, collected, observations=()):
-        dealer = Dealer(company_id=uuid4(), name=name, country="JP", website=f"https://{host}.example/",
+    def save(host, name, collected, observations=(), country="JP"):
+        dealer = Dealer(company_id=uuid4(), name=name, country=country, website=f"https://{host}.example/",
                         business_type="dealer", source_urls=[f"https://{host}.example/"], collected_at=collected)
         result = DealerResult(job_id=uuid4(), task_type="business", status="success",
                               collected_at=collected, items=[dealer], stats={"result_count": 1})
         result._dealer_observations = list(observations)
-        export(tmp_path, request, result)
+        export(tmp_path, request.model_copy(update={"country": country}), result)
         return result
 
     save("prior", "Earlier FPV", now - timedelta(days=1))
+    save("prior", "US FPV", now - timedelta(days=1), country="US")
     current = save("new", "New FPV", now, [
         DealerObservation(domain="invalid.example", label="invalid.example", outcome="excluded",
                           reason="not_a_seller", observed_at=now),
@@ -183,9 +184,16 @@ display_dealers(read_items(directory / "dealers.json"), directory, manifest, lam
 """).run()
     assert not app.exception
     data = app.dataframe[0]
-    assert list(data.value["group"]) == ["本轮新增", "以前已确认", "未通过核验"]
-    assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "invalid.example"]
+    assert list(data.value["group"]) == ["本轮新增", "以前已确认", "以前已确认", "未通过核验"]
+    assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "US FPV", "invalid.example"]
+    assert list(data.value["number"]) == [1, 2, 3, 4]
+    assert data.value["record_id"].nunique() == 4
+    assert data.value["link"].str.startswith("https://").all()
     assert all(color in data.proto.arrow_data.styler.styles for color in ("#dbeafe", "#dcfce7", "#fef3c7"))
+    us_id = data.value.loc[data.value["country"] == "US", "record_id"].iloc[0]
+    app.multiselect[0].set_value(["US"]).run()
+    filtered = app.dataframe[0].value.iloc[0]
+    assert filtered["record_id"] == us_id and filtered["number"] == 1
 
 
 def test_streamlit_explains_empty_dealer_search_and_can_include_history(monkeypatch, tmp_path):
