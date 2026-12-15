@@ -18,9 +18,9 @@ from .countries import MARKETS, market_label
 from .dealer_archive import ArchiveError
 from .dealer_book import dealer_book
 from .engine import run_research
-from .results import artifact, manifests, read_items, result_timestamp
+from .results import artifact, manifests, read_items, read_optional_items, result_timestamp
 from .schemas import (
-    REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerResult, Manifest,
+    REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest,
 )
 from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
 from .web_archive import select_archive
@@ -38,6 +38,7 @@ CONTENT_TYPES = {
 PLATFORMS = {"youtube": ("YouTube", "YouTube"), "web": ("Web", "公开网页"), "all": ("Both", "两者")}
 SECTIONS = {
     "business": ("Business Research", "经销商检索"), "content": ("Content Research", "内容检索"),
+    "dealer_book": ("Dealer Register", "累计经销商记录"),
     "config": ("API Configuration", "API 密钥配置"), "results": ("Results and Exports", "结果与导出"),
     "check": ("System Check", "系统检查"), "integrations": ("Integrations", "上下游对接"),
 }
@@ -197,30 +198,27 @@ def explain_empty_dealer_job(manifest, stats, tr):
         ))
 
 
-def display_dealers(rows, directory, manifest, tr, *, roots=None):
-    if manifest.is_mock:
-        if rows:
-            st.dataframe([{"name": row["name"], "country": row["country"]} for row in rows],
-                         hide_index=True, column_config={"name": tr("Company", "公司名"), "country": tr("Country", "国家")})
-        return
-
-    entries = dealer_book(roots or (directory.parent,))
+def display_dealer_book(roots, tr):
+    entries, latest_job_id = dealer_book(roots)
     labels = {
-        "new": tr("New this run", "本轮新增"),
+        "new": tr("New in the latest run", "最近一轮新增"),
         "old": tr("Previously verified", "以前已确认"),
         "invalid": tr("Did not qualify", "未通过核验"),
     }
-    colors = {"new": "#dbeafe", "old": "#dcfce7", "invalid": "#fef3c7"}
-    st.markdown(tr("**Cumulative dealer records**", "**累计经销商记录**"))
+    colors = {"new": "#dcfce7", "old": "#dbeafe", "invalid": "#fef3c7"}
+    st.subheader(tr("Dealer Register", "累计经销商记录"))
     st.caption(tr(
-        "Blue: first confirmed in the selected run · Green: confirmed in another run · Yellow: found but did not qualify",
-        "蓝色＝所选任务首次确认 · 绿色＝其他任务已确认 · 黄色＝搜到但未通过核验",
+        "Green: first confirmed in the latest completed search · Blue: confirmed earlier · Yellow: found but did not qualify",
+        "绿色＝最近一次完成的检索中首次确认 · 蓝色＝此前已确认 · 黄色＝搜到但未通过核验",
     ))
+    if not entries:
+        st.info(tr("No live dealer records are available in this session.", "当前会话暂无实查经销商记录。"))
+        return
     country_codes = sorted({entry.country for entry in entries})
     selected = st.multiselect(
         tr("Filter by country", "按国家筛选"), country_codes,
         format_func=lambda code: tr(market_label(code), market_label(code, True)) if code in MARKETS else code,
-        placeholder=tr("All saved countries", "全部已保存国家"), key=f"dealer-countries-{manifest.job_id}",
+        placeholder=tr("All saved countries", "全部已保存国家"), key="dealer-book-countries",
     )
     counted = Counter()
     table, by_record = [], {}
@@ -228,7 +226,7 @@ def display_dealers(rows, directory, manifest, tr, *, roots=None):
         if selected and entry.country not in selected:
             continue
         row = entry.dealer
-        category = "invalid" if row is None else "new" if entry.first_job_id == manifest.job_id else "old"
+        category = "invalid" if row is None else "new" if entry.first_job_id == latest_job_id else "old"
         counted[category] += 1
         activity = entry.activity
         reason = "—"
@@ -274,7 +272,7 @@ def display_dealers(rows, directory, manifest, tr, *, roots=None):
     key = st.selectbox(
         tr("Company details", "查看公司详情"), tuple(by_record),
         format_func=lambda row_id: f"{by_record[row_id].label} ({by_record[row_id].country})",
-        key=f"dealer-detail-{manifest.job_id}",
+        key="dealer-book-company",
     )
     entry = by_record[key]
     row = entry.dealer
@@ -293,7 +291,37 @@ def display_dealers(rows, directory, manifest, tr, *, roots=None):
             st.link_button(tr("View update source", "查看运营动态来源"), safe_url)
 
 
-def display_result(directory, manifest, stats, tr, *, archive_roots=None):
+def display_dealer_results(rows, directory, manifest, tr):
+    if not rows:
+        return
+    columns = {"name": tr("Company", "公司名"), "country": tr("Country", "国家")}
+    if manifest.is_mock:
+        st.dataframe([{field: row[field] for field in columns} for row in rows], hide_index=True, column_config=columns)
+        return
+    activities = {str(item.company_id): item for item in read_optional_items(
+        directory, manifest, "dealer_activity.json", DealerActivity,
+    )}
+    table = []
+    for row in rows:
+        activity = activities.get(row["company_id"])
+        table.append({
+            "name": row["name"], "email": row.get("email"),
+            "email_status": tr(*EMAIL_STATUSES[row["email_status"]]),
+            "activity": f"{activity.published_on} · {activity.quote}" if activity else None,
+            "country": row["country"], "website": normalize_url(row["website"]),
+            "contact_url": normalize_url(row.get("contact_url")),
+            "activity_url": normalize_url(activity.source_url) if activity else None,
+        })
+    st.dataframe(table, hide_index=True, column_config={
+        **columns, "email": tr("Business email", "商务邮箱"), "email_status": tr("Email status", "邮箱状态"),
+        "activity": st.column_config.TextColumn(tr("Business updates", "运营动态"), width="large"),
+        "website": st.column_config.LinkColumn(tr("Website", "官网"), display_text=tr("Open", "打开")),
+        "contact_url": st.column_config.LinkColumn(tr("Contact page", "联系页"), display_text=tr("Open", "打开")),
+        "activity_url": st.column_config.LinkColumn(tr("Update source", "动态来源"), display_text=tr("Open", "打开")),
+    })
+
+
+def display_result(directory, manifest, stats, tr):
     status = tr(*STATUSES[manifest.status])
     st.subheader(f"{status} · {manifest.result_count} " + tr("results", "条结果"))
     st.caption(tr("Mock Mode · fictional records", "模拟模式 · 演示数据") if manifest.is_mock
@@ -326,7 +354,7 @@ def display_result(directory, manifest, stats, tr, *, archive_roots=None):
         rows = [{field: value for field, value in row.items() if field not in placeholder_fields}
                 for row in rows]
     if manifest.task_type == "business":
-        display_dealers(rows, directory, manifest, tr, roots=archive_roots)
+        display_dealer_results(rows, directory, manifest, tr)
     else:
         st.dataframe(rows, hide_index=True, column_config={
             "title": tr("Title", "标题"), "url": st.column_config.LinkColumn(tr("Link", "链接")),
@@ -732,8 +760,9 @@ def main():
             st.session_state["live-output-session"] = uuid4().hex
         output_dir = manager.settings().output_dir / "sessions" / st.session_state["live-output-session"]
         archive = select_archive(output_dir, tr)
+    default_section = "dealer_book" if st.query_params.get("view") == "dealer-book" else "business"
     section = st.radio(tr("Section", "功能"), tuple(SECTIONS), format_func=lambda key: tr(*SECTIONS[key]),
-                       horizontal=True, key="section")
+                       index=tuple(SECTIONS).index(default_section), horizontal=True, key="section")
     if section == "config":
         configuration(manager, tr)
     elif section == "check":
@@ -742,16 +771,19 @@ def main():
                       "在「API 密钥配置」里可以测试真实连接。"))
     elif section == "integrations":
         integrations(manager, tr, output_dir)
+    elif section == "dealer_book":
+        roots = (output_dir or manager.settings().output_dir,)
+        if archive:
+            roots = (archive.output_dir, *roots)
+        display_dealer_book(roots, tr)
     elif section == "results":
         records = manifests(output_dir or manager.settings().output_dir)
-        archive_roots = None
         if archive:
             by_job = {manifest.job_id: (directory, manifest) for directory, manifest in records}
             for directory, manifest in manifests(archive.output_dir):
                 by_job[manifest.job_id] = (directory, manifest)
             records = list(by_job.values())
             records.sort(key=result_timestamp, reverse=True)
-            archive_roots = (archive.output_dir, output_dir)
         if not records:
             st.info(tr("Run a research task to create an output bundle.", "先运行一次检索，结果会出现在这里。"))
             return
@@ -762,10 +794,12 @@ def main():
         )
         item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
         stats = json.loads(artifact(directory, manifest.files[item_file]).read_text(encoding="utf-8"))["stats"]
-        display_result(directory, manifest, stats, tr, archive_roots=archive_roots)
+        display_result(directory, manifest, stats, tr)
         show_workflow(manifest.task_type, tr, mock=manifest.is_mock)
         show_timeline(read_trace(directory, manifest), tr, lambda message: localized_progress(message, chinese))
     else:
+        if section == "business":
+            st.link_button(tr("Open dealer register in a new tab", "在新标签页打开累计表"), "?view=dealer-book")
         selected_archive = archive if section == "business" else None
         run_form(section, manager, tr, chinese, live_only=live_only,
                  output_dir=selected_archive.output_dir if selected_archive else output_dir, archive=selected_archive)

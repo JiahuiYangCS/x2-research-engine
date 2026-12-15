@@ -39,7 +39,10 @@ def dealer_book(roots):
                 jobs[result.job_id] = (directory, manifest, request, result)
 
     indexed = {}
-    for directory, manifest, request, result in sorted(jobs.values(), key=lambda item: item[3].collected_at):
+    latest_job_id = None
+    for directory, manifest, request, result in sorted(jobs.values(), key=lambda item: (item[3].collected_at, item[3].job_id)):
+        if result.status in {"success", "partial"}:
+            latest_job_id = result.job_id
         activities = {item.company_id: item for item in read_optional_items(
             directory, manifest, "dealer_activity.json", DealerActivity,
         )}
@@ -66,4 +69,4 @@ def dealer_book(roots):
                 continue
             indexed[record_id] = DealerBookEntry(record_id, request.country, item.label, url,
                                                  result.job_id, rejection=item)
-    return list(indexed.values())
+    return list(indexed.values()), latest_job_id

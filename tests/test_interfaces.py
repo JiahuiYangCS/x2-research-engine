@@ -96,6 +96,7 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
         next(button for button in app.button if button.label == "Run Research").click().run()
         assert not app.exception
         assert len(app.dataframe) == 2
+        assert not app.multiselect
         assert any("Actual HTTP attempts" in entry.value and "Tavily 0" in entry.value for entry in app.caption)
         assert set(app.dataframe[1].value["Tool"]) == {"Python"}
         assert any("new results only" in element.value for element in app.text)
@@ -145,7 +146,7 @@ show_candidate_table({event.key: event}, lambda en, zh: zh)
     assert any("排除 0 · 未核验 1" in entry.value for entry in app.caption)
 
 
-def test_saved_dealer_archive_labels_new_previous_and_rejected(tmp_path):
+def test_saved_dealer_archive_labels_new_previous_and_rejected():
     from datetime import timedelta
     from uuid import uuid4
 
@@ -154,6 +155,7 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected(tmp_path):
 
     now = utcnow()
     request = BusinessRequest()
+    output_dir = ConfigManager().settings().output_dir
 
     def save(host, name, collected, observations=(), country="JP"):
         dealer = Dealer(company_id=uuid4(), name=name, country=country, website=f"https://{host}.example/",
@@ -161,39 +163,40 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected(tmp_path):
         result = DealerResult(job_id=uuid4(), task_type="business", status="success",
                               collected_at=collected, items=[dealer], stats={"result_count": 1})
         result._dealer_observations = list(observations)
-        export(tmp_path, request.model_copy(update={"country": country}), result)
-        return result
+        export(output_dir, request.model_copy(update={"country": country}), result)
 
     save("prior", "Earlier FPV", now - timedelta(days=1))
     save("prior", "US FPV", now - timedelta(days=1), country="US")
-    current = save("new", "New FPV", now, [
+    save("new", "New FPV", now, [
         DealerObservation(domain="invalid.example", label="invalid.example", outcome="excluded",
                           reason="not_a_seller", observed_at=now),
         DealerObservation(domain="pending.example", label="pending.example", outcome="pending",
                           reason="candidate_limit", observed_at=now),
     ])
-    app = AppTest.from_string(f"""
-from pathlib import Path
-from x2_research.results import read_items
-from x2_research.schemas import Manifest
-from x2_research.web import display_dealers
-
-directory = Path({current.output_dir!r})
-manifest = Manifest.model_validate_json((directory / "manifest.json").read_bytes())
-display_dealers(read_items(directory / "dealers.json"), directory, manifest, lambda en, zh: zh)
-""").run()
+    app = AppTest.from_file(str(ROOT / "app.py"))
+    app.query_params["view"] = "dealer-book"
+    app.run()
     assert not app.exception
+    assert app.radio(key="section").value == "dealer_book"
+    assert any("绿色＝最近一次" in entry.value and "蓝色＝此前" in entry.value for entry in app.caption)
     data = app.dataframe[0]
-    assert list(data.value["group"]) == ["本轮新增", "以前已确认", "以前已确认", "未通过核验"]
+    assert list(data.value["group"]) == ["最近一轮新增", "以前已确认", "以前已确认", "未通过核验"]
     assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "US FPV", "invalid.example"]
     assert list(data.value["number"]) == [1, 2, 3, 4]
     assert data.value["record_id"].nunique() == 4
     assert data.value["link"].str.startswith("https://").all()
-    assert all(color in data.proto.arrow_data.styler.styles for color in ("#dbeafe", "#dcfce7", "#fef3c7"))
+    styles = data.proto.arrow_data.styler.styles
+    for index, color in enumerate(("#dcfce7", "#dbeafe", "#dbeafe", "#fef3c7")):
+        assert any(f"_row{index}_col0" in block and f"background-color: {color}" in block
+                   for block in styles.split("}"))
     us_id = data.value.loc[data.value["country"] == "US", "record_id"].iloc[0]
     app.multiselect[0].set_value(["US"]).run()
     filtered = app.dataframe[0].value.iloc[0]
     assert filtered["record_id"] == us_id and filtered["number"] == 1
+    app.radio(key="section").set_value("results").run()
+    assert not app.exception
+    assert not app.multiselect
+    assert app.dataframe[0].value["name"].tolist() == ["New FPV"]
 
 
 def test_streamlit_explains_empty_dealer_search_and_can_include_history(monkeypatch, tmp_path):
