@@ -70,6 +70,8 @@ x2-research doctor --json
 
 启用实查时，在 Community Cloud 应用设置的 Secrets 中添加所需服务的顶层键，如 TAVILY_API_KEY、GEMINI_API_KEY、HUNTER_API_KEY、YOUTUBE_API_KEY。Streamlit 会将顶层密钥作为环境变量提供给应用。先确认应用的访问方式为私有。网页和 TUI 的本机配置独立于云端。
 
+若部署方已授权公开访客使用 API 额度，可在该应用的 Secrets 顶层另加 `X2_STREAMLIT_LIVE_ONLY = "1"`。应用只提供实查，每个浏览器会话查看、下载及去重使用自己的任务目录。访问者关闭会话后，应自行保留已下载文件。
+
 云端结果和持续检索历史写在运行实例的输出目录。请下载需要留存的结果。如果需要实例重建后接续检索历史，应为云端配置持久化存储。[部署说明](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [云端密钥设置](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
 
 ## Plan B · 搜索、视频与邮箱服务

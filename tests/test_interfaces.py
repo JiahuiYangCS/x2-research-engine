@@ -110,6 +110,20 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
     assert any("dealers.json" in element.value for element in app.markdown)
 
 
+def test_streamlit_live_only_deployment(monkeypatch):
+    monkeypatch.setenv("X2_STREAMLIT_LIVE_ONLY", "1")
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=12).run()
+    assert not app.exception
+    assert not app.button
+    assert any("云端 API Key 尚未配齐" in info.value for info in app.info)
+
+    ConfigManager().update({"TAVILY_API_KEY": "fictional-tavily", "GEMINI_API_KEY": "fictional-gemini"})
+    app.run()
+    assert not app.exception
+    assert app.radio(key="business-mode").options == ["实查模式"]
+    assert app.radio(key="business-mode").value == "live"
+
+
 def test_mcp_stdio_tools_actual_protocol(tmp_path):
     async def probe():
         params = StdioServerParameters(command=sys.executable, args=[

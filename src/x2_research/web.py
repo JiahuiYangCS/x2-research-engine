@@ -1,7 +1,9 @@
 """Optional Streamlit interface. The core package remains independent."""
 import json
+import os
 from pathlib import Path
 from subprocess import SubprocessError
+from uuid import uuid4
 
 import streamlit as st
 from pydantic import ValidationError
@@ -125,9 +127,8 @@ def select_country(tr, chinese):
     return country
 
 
-def research_form(kind, tr, chinese, *, live_available, live_default):
+def research_form(kind, tr, chinese, *, modes, live_default):
     country = select_country(tr, chinese) if kind == "business" else None
-    modes = ("mock", "live") if live_available else ("mock",)
     with st.form(kind):
         mode = st.radio(tr("Mode", "模式"), modes, index=int(live_default),
                         horizontal=True, key=f"{kind}-mode",
@@ -214,7 +215,7 @@ def configuration(manager, tr):
         st.error(tr("Could not update or test the local configuration.", "无法更新或测试本地配置。"))
 
 
-def integrations(manager, tr):
+def integrations(manager, tr, output_dir=None):
     st.subheader(tr("Upstream · Send a request", "上游 · 提交检索请求"))
     st.write(tr(
         "Send a JSON request by CLI, call the Python package, or use the MCP run_research tool.",
@@ -236,7 +237,7 @@ def integrations(manager, tr):
         "邮件营销读取 dealers.json。视频制作读取 content.json 和 briefs.json。"
         "在「结果与导出」选中任务，就能下载对应文件和 manifest.json。",
     ))
-    st.code(str(manager.settings().output_dir), language=None)
+    st.code(str(output_dir or manager.settings().output_dir), language=None)
     schemas = {"manifest": Manifest, "dealers": DealerResult, "content": ContentResult, "briefs": BriefResult}
     selected = st.selectbox(tr("Output schema", "输出 Schema"), tuple(schemas))
     st.download_button(tr("Download selected output schema", "下载所选输出 Schema"),
@@ -259,7 +260,7 @@ def show_progress(message, chinese):
     st.write(message)
 
 
-def run_form(section, manager, tr, chinese):
+def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None):
     local = st.get_option("server.address") in LOCAL_ADDRESSES
     try:
         keys = manager.settings().keys
@@ -270,26 +271,33 @@ def run_form(section, manager, tr, chinese):
     youtube_available = bool(keys["youtube"])
     live_available = web_available if section == "business" else web_available or youtube_available
     live_default = local and (web_available if section == "business" else youtube_available and bool(keys["gemini"]))
+    if live_only and not live_available:
+        st.info(tr(
+            "Live research is unavailable until this deployment's API keys are configured.",
+            "云端 API Key 尚未配齐，暂时无法开始实查。",
+        ))
+        return
     if not live_available:
         st.info(tr(
             "This instance is ready for sample data. To run a live search, configure its API keys.",
             "此页面可检索演示数据。实查需要为当前运行环境配置 API Key。",
         ))
-    submitted = research_form(section, tr, chinese, live_available=live_available, live_default=live_default)
+    modes = ("live",) if live_only else ("mock", "live") if live_available else ("mock",)
+    submitted = research_form(section, tr, chinese, modes=modes, live_default=live_default and not live_only)
     storage_key = f"last-{section}"
     if submitted:
         data, mock = submitted
         try:
             with st.status(tr("Running research", "正在检索"), expanded=True) as state:
-                result = run_research(data, mock=mock, config=manager.path,
+                result = run_research(data, mock=mock, config=manager.path, output_dir=output_dir,
                                       progress=lambda message: show_progress(message, chinese))
                 state.update(label=tr(*STATUSES[result.status]), state="error" if result.status == "failed" else "complete")
             st.session_state[storage_key] = result
         except ValidationError:
             st.session_state.pop(storage_key, None)
             st.error(tr("Check the country code, topic and other parameters.", "请检查国家代码、主题和其他参数。"))
-    if st.session_state.get(storage_key) is not None:
-        result = st.session_state[storage_key]
+    result = st.session_state.get(storage_key)
+    if result is not None and (not live_only or not result.is_mock):
         if result.output_dir and result._manifest:
             display_result(Path(result.output_dir), result._manifest, result.stats, tr)
         else:
@@ -306,6 +314,12 @@ def main():
 
     st.title("X2 Research Engine")
     manager = ConfigManager()
+    live_only = os.environ.get("X2_STREAMLIT_LIVE_ONLY") == "1"
+    output_dir = None
+    if live_only:
+        if "live-output-session" not in st.session_state:
+            st.session_state["live-output-session"] = uuid4().hex
+        output_dir = manager.settings().output_dir / "sessions" / st.session_state["live-output-session"]
     section = st.radio(tr("Section", "功能"), tuple(SECTIONS), format_func=lambda key: tr(*SECTIONS[key]),
                        horizontal=True, key="section")
     if section == "config":
@@ -315,9 +329,9 @@ def main():
         st.caption(tr("Live connection tests are available in API Configuration.",
                       "在「API 密钥配置」里可以测试真实连接。"))
     elif section == "integrations":
-        integrations(manager, tr)
+        integrations(manager, tr, output_dir)
     elif section == "results":
-        records = manifests(manager.settings().output_dir)
+        records = manifests(output_dir or manager.settings().output_dir)
         if not records:
             st.info(tr("Run a research task to create an output bundle.", "先运行一次检索，结果会出现在这里。"))
             return
@@ -330,4 +344,4 @@ def main():
         stats = json.loads(artifact(directory, manifest.files[item_file]).read_text(encoding="utf-8"))["stats"]
         display_result(directory, manifest, stats, tr)
     else:
-        run_form(section, manager, tr, chinese)
+        run_form(section, manager, tr, chinese, live_only=live_only, output_dir=output_dir)
