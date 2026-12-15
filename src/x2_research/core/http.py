@@ -4,10 +4,21 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
 
 import httpx
 
 from ..schemas import JobError
+
+OPERATIONS = {
+    ("tavily", "/search"): "tavily_search",
+    ("tavily", "/extract"): "tavily_extract",
+    ("youtube", "/youtube/v3/search"): "youtube_search",
+    ("youtube", "/youtube/v3/videos"): "youtube_details",
+    ("hunter", "/v2/domain-search"): "hunter_lookup",
+    ("hunter", "/v2/email-verifier"): "hunter_verify",
+    ("hunter", "/v2/account"): "hunter_account",
+}
 
 # Request URLs from some Google endpoints can contain credentials.
 for namespace in ("httpx", "httpcore", "google_genai", "google.genai", "dotenv.main"):
@@ -45,23 +56,26 @@ def retry_after(header):
 
 
 class Budget:
-    def __init__(self, maximum=400, sleep=time.sleep):
+    def __init__(self, maximum=400, sleep=time.sleep, trace=None):
         self.maximum = maximum
         self.attempts = Counter()
         self.sleep = sleep
         self.blocked = {}
+        self.trace = trace
 
-    def perform(self, provider, action):
+    def perform(self, provider, action, *, operation="request"):
         if provider in self.blocked:
             raise self.blocked[provider]
         for attempt in range(3):
             if self.attempts.total() >= self.maximum:
                 raise ProviderError(provider, "request_limit", "Job request limit reached.")
             self.attempts[provider] += 1
+            entry = self.trace.add(operation, provider=provider, status="running") if self.trace else None
             try:
-                return action()
+                response = action()
             except (httpx.HTTPStatusError, httpx.TransportError) as exc:
                 delay = None
+                status = None
                 if isinstance(exc, httpx.HTTPStatusError):
                     status = exc.response.status_code
                     problem = status_error(provider, status)
@@ -73,11 +87,18 @@ class Budget:
                     retry = True
                     code = "timeout" if isinstance(exc, httpx.TimeoutException) else "network_error"
                     problem = ProviderError(provider, code, f"{provider}: {code.replace('_', ' ')}.")
-                if not retry or attempt == 2 or (delay is not None and delay > 30):
+                retry = retry and attempt < 2 and (delay is None or delay <= 30)
+                if entry:
+                    self.trace.finish(entry, "retry" if retry else "failed", status)
+                if not retry:
                     if problem.detail.code == "rate_limited":
                         self.blocked[provider] = problem
                     raise problem from None
                 self.sleep(delay if delay is not None else 0.5 * 2 ** attempt)
+            else:
+                if entry:
+                    self.trace.finish(entry, "success", getattr(response, "status_code", None))
+                return response
 
 
 class HTTP:
@@ -96,7 +117,8 @@ class HTTP:
             response.raise_for_status()
             return response
 
-        response = self.budget.perform(provider, request)
+        operation = OPERATIONS.get((provider, urlsplit(url).path), "request")
+        response = self.budget.perform(provider, request, operation=operation)
         try:
             result = response.json()
             if not isinstance(result, dict):

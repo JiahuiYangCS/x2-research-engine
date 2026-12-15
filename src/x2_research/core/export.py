@@ -45,6 +45,12 @@ def export(root: Path, request, result):
             "items": [activity.model_dump(mode="json") for activity in result._dealer_activity],
         })
         names.append("dealer_activity.json")
+    if result._trace:
+        write_json(directory / "research_trace.json", {
+            "job_id": str(result.job_id),
+            "items": [entry.model_dump(mode="json") for entry in result._trace],
+        })
+        names.append("research_trace.json")
     names.append("manifest.json")
     manifest = Manifest(
         job_id=result.job_id, task_type=result.task_type, status=result.status,

@@ -18,6 +18,10 @@ def test_validated_bundle(tmp_path, kind, base, schema):
     assert all(not Path(file).is_absolute() for file in manifest.files.values())
     assert schema.model_validate_json((path / f"{base}.json").read_bytes()).is_mock
     assert (path / f"{base}.csv").read_bytes().startswith(b"\xef\xbb\xbf")
+    trace = json.loads((path / "research_trace.json").read_text(encoding="utf-8"))
+    assert trace["job_id"] == str(result.job_id)
+    assert all(item["provider"] is None for item in trace["items"])
+    assert trace["items"][-1]["action"] == "Writing validated output files"
     if kind == "content":
         briefs = BriefResult.model_validate_json((path / "briefs.json").read_bytes())
         assert briefs.job_id == result.job_id

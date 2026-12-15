@@ -66,6 +66,16 @@ class JobError(Model):
     message: str
 
 
+class ResearchTraceEntry(Model):
+    sequence: int
+    started_seconds: float
+    finished_seconds: float | None = None
+    provider: str | None = None
+    action: str
+    status: Literal["step", "running", "success", "failed", "retry", "interrupted"]
+    http_status: int | None = None
+
+
 class SizeEvidence(Model):
     metric: Literal["employees", "stores", "brands"]
     count: int = Field(gt=0)
@@ -156,6 +166,7 @@ class ResearchResult(Model):
     _manifest: Manifest | None = PrivateAttr(default=None)
     _briefs: list[Blueprint] = PrivateAttr(default_factory=list)
     _dealer_activity: list[DealerActivity] = PrivateAttr(default_factory=list)
+    _trace: list[ResearchTraceEntry] = PrivateAttr(default_factory=list)
 
     @property
     def output_dir(self) -> str | None:

@@ -20,14 +20,14 @@ class CandidateUpdate:
 
 
 class ResearchContext:
-    def __init__(self, settings, collected_at, progress=None, history=None, candidates=None):
+    def __init__(self, settings, collected_at, progress=None, history=None, candidates=None, trace=None):
         self.settings = settings
         self.now = collected_at
         self.history = history
         self.progress = progress or (lambda message: None)
         self.errors = []
         self.stats = {}
-        self.budget = Budget()
+        self.budget = Budget(trace=trace)
         self.http = HTTP(self.budget)
         self.tavily = Tavily(self.http, settings.keys["tavily"])
         self.gemini = Gemini(settings, self.budget)

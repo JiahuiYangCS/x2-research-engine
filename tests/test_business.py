@@ -73,6 +73,8 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
     assert result.stats["candidate_reasons"] == {"duplicate": 1}
     assert search.call_count == 1 and verify.call_count == 2
     assert {r.email for r in result.items} == {"sales@a.example", "info@c.example"}
+    calls = {entry.action for entry in result._trace if entry.provider}
+    assert {"tavily_search", "tavily_extract", "hunter_lookup", "hunter_verify"} <= calls
     assert all(row.email_status == "catch_all" and row.size_level == "medium" for row in result.items)
     assert all(row.brands == ["ExampleBrand"] for row in result.items)
     activity = json.loads((Path(result.output_dir) / "dealer_activity.json").read_text(encoding="utf-8"))

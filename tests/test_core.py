@@ -11,6 +11,7 @@ from x2_research.core.clean import normalize_url
 from x2_research.core.http import Budget, HTTP, ProviderError
 from x2_research.core.llm import Gemini
 from x2_research.core.search import Tavily, queries
+from x2_research.core.trace import ResearchTrace
 from x2_research.schemas import REQUEST, BusinessRequest, ContentRequest
 
 
@@ -56,7 +57,8 @@ def test_tavily_search_and_extract():
 @respx.mock
 def test_http_status_retry_and_secret_safety(status, expected_calls, code):
     delays = []
-    http = HTTP(Budget(sleep=delays.append))
+    trace = ResearchTrace()
+    http = HTTP(Budget(sleep=delays.append, trace=trace))
     route = respx.get("https://a.example/v1", params={"key": "sensitive-example-secret"}).mock(
         return_value=httpx.Response(status, json={"secret": "sensitive-example-secret"}, headers={"Retry-After": "2"}))
     try:
@@ -68,6 +70,9 @@ def test_http_status_retry_and_secret_safety(status, expected_calls, code):
     assert delays == [2.0] * (expected_calls - 1)
     assert caught.value.detail.code == code
     assert "sensitive-example-secret" not in str(caught.value)
+    assert [entry.status for entry in trace.entries] == ["retry"] * (expected_calls - 1) + ["failed"]
+    assert all(entry.http_status == status and "sensitive-example-secret" not in entry.model_dump_json()
+               for entry in trace.entries)
 
 
 @respx.mock

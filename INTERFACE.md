@@ -46,6 +46,8 @@ MCP 启动命令为 `x2-research-mcp`，也可用 `--transport streamable-http`�
 
 Job 目录包括原始标准化输入 `request.json`、[manifest.json](schemas/manifest.schema.json) 与对应数据文件。所有路径相对 job 目录。Manifest 的 `schema_version` 是契约版本，`job_id` 是此次运行 UUID，`task_type` 是请求类型，`status` 表示整体结果，`result_count` 是实际有效记录数，`files` 是逻辑名到文件名的索引，`is_mock` 区分演示和真实数据，`errors` 是安全诊断列表。若无法落盘，CLI/Python/MCP 会返回输出错误。
 
+新版任务可附 `research_trace.json`，按 `sequence` 记录本地步骤和实际发出的 API 请求。每条含开始时间（相对检索启动的秒数）、操作与状态；HTTP 请求还可含服务商、完成时间、HTTP 状态码。记录仅使用操作名，不存请求参数、密钥或第三方响应。
+
 | 状态 | 退出码 | 处理方式 |
 | --- | --- | --- |
 | success | 0 | 请求完成 |

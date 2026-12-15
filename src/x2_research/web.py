@@ -17,6 +17,7 @@ from .countries import MARKETS, market_label
 from .engine import run_research
 from .results import artifact, manifests, read_items
 from .schemas import REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest
+from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
 
 BUSINESS_TYPES = {
     "all": ("All types", "所有类型"), "dealer": ("Dealer", "经销商"),
@@ -38,7 +39,6 @@ STATUSES = {
     "success": ("Success", "成功"), "partial": ("Partial results", "部分成功"),
     "failed": ("Failed", "失败"), "cancelled": ("Cancelled", "已取消"),
 }
-PROVIDERS = {"tavily": "Tavily", "gemini": "Google Gemini", "hunter": "Hunter", "youtube": "YouTube Data API"}
 LOCAL_ADDRESSES = ("localhost", "127.0.0.1", "::1")
 PROGRESS = {
     "Checking previous output bundles": "正在读取同一检索范围的历史结果，用于跳过已见记录。",
@@ -440,13 +440,13 @@ def integrations(manager, tr, output_dir=None):
         st.caption(tr("INTERFACE.md is included in the full distribution ZIP.", "完整分发 ZIP 中包含 INTERFACE.md。"))
 
 
-def show_progress(message, chinese):
+def localized_progress(message, chinese):
     if chinese:
         for text, translated in PROGRESS.items():
             if message.startswith(text):
                 message = translated + message[len(text):]
                 break
-    st.write(message)
+    return message
 
 
 def show_research_scope(data, settings, mock, tr):
@@ -536,7 +536,7 @@ def show_candidate_table(events, tr, result=None):
         })
 
 
-def run_with_progress(data, settings, mock, output_dir, tr, chinese):
+def run_with_progress(data, settings, mock, output_dir, tr, chinese, observe):
     events = {}
     with st.status(tr("Running research", "正在检索"), expanded=True) as state:
         started = monotonic()
@@ -554,10 +554,11 @@ def run_with_progress(data, settings, mock, output_dir, tr, chinese):
             if events:
                 with candidates_view.container():
                     show_candidate_table(events, tr)
-            show_progress(message, chinese)
+            st.write(localized_progress(message, chinese))
 
         result = run_research(data, mock=mock, config=settings.path, output_dir=output_dir,
-                              progress=show_step, candidates=lambda event: events.update({event.key: event}))
+                              progress=show_step, candidates=lambda event: events.update({event.key: event}),
+                              trace=observe)
         if events:
             with candidates_view.container():
                 show_candidate_table(events, tr, result)
@@ -601,34 +602,52 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None)
     retry_key = f"retry-with-history-{section}"
     if st.session_state.pop(retry_key, False) and (prior := st.session_state.get(request_key)):
         submitted = ({**prior, "only_new": False}, False)
-    if submitted:
-        data, mock = submitted
-        try:
-            st.session_state[storage_key], st.session_state[trace_key] = run_with_progress(
-                data, settings, mock, output_dir, tr, chinese,
-            )
-            st.session_state[request_key] = data
-        except ValidationError:
-            st.session_state.pop(storage_key, None)
-            st.session_state.pop(trace_key, None)
-            st.error(tr("Check the country code, topic and other parameters.", "请检查国家代码、主题和其他参数。"))
-    result = st.session_state.get(storage_key)
-    if result is not None and (not live_only or not result.is_mock):
-        if not submitted and (events := st.session_state.get(trace_key)):
-            with st.expander(tr("Candidates from the last search", "上次检索的候选过程")):
-                show_candidate_table(events, tr, result)
-        if result.output_dir and result._manifest:
-            display_result(Path(result.output_dir), result._manifest, result.stats, tr)
-            if section == "business" and not result.is_mock and result.stats.get("discovery_outcome") == "no_new_results":
-                def include_history():
-                    st.session_state[retry_key] = True
-                    st.session_state["business-only-new"] = False
+    result_area = st.container()
+    with st.container():
+        previous = st.session_state.get(storage_key)
+        mock_mode = submitted[1] if submitted else previous.is_mock if previous else None
+        show_workflow(section, tr, mock=mock_mode)
+        timeline = st.empty()
+    entries = {}
 
-                st.button(tr("Search again including previously found businesses", "包含历史结果，用同样条件再查"),
-                          key=f"include-history-{result.job_id}", on_click=include_history)
-        else:
-            for error in result.errors:
-                st.error(tr(error.message, ERRORS.get(error.code, error.message)))
+    def render_timeline(records):
+        with timeline.container():
+            show_timeline(records, tr, lambda message: localized_progress(message, chinese))
+
+    def observe(entry):
+        entries[entry.sequence] = entry
+        render_timeline(list(entries.values()))
+
+    with result_area:
+        if submitted:
+            data, mock = submitted
+            try:
+                st.session_state[storage_key], st.session_state[trace_key] = run_with_progress(
+                    data, settings, mock, output_dir, tr, chinese, observe,
+                )
+                st.session_state[request_key] = data
+            except ValidationError:
+                st.session_state.pop(storage_key, None)
+                st.session_state.pop(trace_key, None)
+                st.error(tr("Check the country code, topic and other parameters.", "请检查国家代码、主题和其他参数。"))
+        result = st.session_state.get(storage_key)
+        if result is not None and (not live_only or not result.is_mock):
+            if not submitted and (events := st.session_state.get(trace_key)):
+                with st.expander(tr("Candidates from the last search", "上次检索的候选过程")):
+                    show_candidate_table(events, tr, result)
+            if result.output_dir and result._manifest:
+                display_result(Path(result.output_dir), result._manifest, result.stats, tr)
+                if section == "business" and not result.is_mock and result.stats.get("discovery_outcome") == "no_new_results":
+                    def include_history():
+                        st.session_state[retry_key] = True
+                        st.session_state["business-only-new"] = False
+
+                    st.button(tr("Search again including previously found businesses", "包含历史结果，用同样条件再查"),
+                              key=f"include-history-{result.job_id}", on_click=include_history)
+            else:
+                for error in result.errors:
+                    st.error(tr(error.message, ERRORS.get(error.code, error.message)))
+    render_timeline(result._trace if result and (not live_only or not result.is_mock) else [])
 
 
 def main():
@@ -669,5 +688,7 @@ def main():
         item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
         stats = json.loads(artifact(directory, manifest.files[item_file]).read_text(encoding="utf-8"))["stats"]
         display_result(directory, manifest, stats, tr)
+        show_workflow(manifest.task_type, tr, mock=manifest.is_mock)
+        show_timeline(read_trace(directory, manifest), tr, lambda message: localized_progress(message, chinese))
     else:
         run_form(section, manager, tr, chinese, live_only=live_only, output_dir=output_dir)

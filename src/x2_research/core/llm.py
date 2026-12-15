@@ -15,9 +15,10 @@ SYSTEM = (
 class GeminiHTTP(httpx.Client):
     """Apply the shared budget to each SDK HTTP exchange."""
 
-    def __init__(self, budget, timeout):
+    def __init__(self, budget, timeout, *, video=False):
         super().__init__(timeout=httpx.Timeout(timeout, connect=10))
         self.budget = budget
+        self.video = video
 
     def send(self, request, **kwargs):
         def transmit():
@@ -27,7 +28,8 @@ class GeminiHTTP(httpx.Client):
                 response.raise_for_status()
             return response
 
-        return self.budget.perform("gemini", transmit)
+        operation = "gemini_model" if request.method == "GET" else "gemini_video" if self.video else "gemini_text"
+        return self.budget.perform("gemini", transmit, operation=operation)
 
 
 class Gemini:
@@ -46,7 +48,7 @@ class Gemini:
     def _client(self, video):
         if video not in self.clients:
             timeout = self.settings.video_timeout if video else 60
-            self.transports[video] = GeminiHTTP(self.budget, timeout)
+            self.transports[video] = GeminiHTTP(self.budget, timeout, video=video)
             self.clients[video] = genai.Client(
                 api_key=self.settings.keys["gemini"], vertexai=False,
                 http_options=types.HttpOptions(timeout=timeout * 1000, httpx_client=self.transports[video]),

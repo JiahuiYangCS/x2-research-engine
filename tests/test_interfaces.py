@@ -95,7 +95,9 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
             next(field for field in app.text_input if field.label == "Two-letter ISO code").set_value("AU")
         next(button for button in app.button if button.label == "Run Research").click().run()
         assert not app.exception
-        assert len(app.dataframe) == 1
+        assert len(app.dataframe) == 2
+        assert any("Actual HTTP attempts" in entry.value and "Tavily 0" in entry.value for entry in app.caption)
+        assert set(app.dataframe[1].value["Tool"]) == {"Python"}
         assert any("new results only" in element.value for element in app.text)
         assert any("Kept" in element.value and "of up to 10 results" in element.value for element in app.markdown)
         assert not {"website", "url", "source_urls"} & set(app.dataframe[0].value.columns)

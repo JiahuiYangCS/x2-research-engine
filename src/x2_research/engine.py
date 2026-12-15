@@ -8,20 +8,27 @@ from .core.context import ResearchContext
 from .core.export import export
 from .core.http import ProviderError
 from .core.locking import LockBusy
+from .core.trace import ResearchTrace
 from .history import collection_lock, load_history
 from .schemas import REQUEST, BusinessRequest, ContentRequest, ContentResult, DealerResult, JobError, utcnow
 from .workflows import business, content, mock as demo
 
 
-def run_research(request, *, output_dir=None, mock=False, config=None, progress=None, candidates=None):
+def run_research(request, *, output_dir=None, mock=False, config=None, progress=None, candidates=None, trace=None):
     """Validate a request, run one bounded job and export its records."""
     request = REQUEST.validate_python(request)
-    notify = progress or (lambda message: None)
+    timeline = ResearchTrace(observer=trace)
+
+    def notify(message):
+        timeline.add(message)
+        if progress is not None:
+            progress(message)
+
     with ExitStack() as stack:
-        return _execute(request, output_dir, mock, config, notify, stack, candidates)
+        return _execute(request, output_dir, mock, config, notify, stack, candidates, timeline)
 
 
-def _execute(req, output_dir, mock, config, notify, stack, candidates):
+def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline):
     stamp = utcnow()
     notes, items, briefs, dealer_activity = [], [], [], []
     stats = {"requested_count": req.limit}
@@ -38,7 +45,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates):
         if mock:
             items, briefs = demo.run(req, stamp, notify, history)
         else:
-            ctx = ResearchContext(settings, stamp, notify, history, candidates)
+            ctx = ResearchContext(settings, stamp, notify, history, candidates, timeline)
             items, briefs, notes, dealer_activity = ctx.items, ctx.briefs, ctx.errors, ctx.dealer_activity
             try:
                 (business.workflow if req.task_type == "business" else content.workflow)(req, ctx)
@@ -91,6 +98,10 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates):
     )
     result._briefs = [clean_model(brief) for brief in briefs]
     result._dealer_activity = [clean_model(activity) for activity in dealer_activity]
+    for entry in timeline.entries:
+        if entry.status == "running":
+            timeline.finish(entry, "interrupted")
+    result._trace = timeline.entries
     if settings:
         try:
             notify("Writing validated output files")
