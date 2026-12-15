@@ -8,15 +8,20 @@ from time import monotonic
 from uuid import uuid4
 
 import streamlit as st
+from pandas import DataFrame
 from pydantic import ValidationError
 
 from .config import KEY_NAMES, app_root
 from .config_manager import ConfigManager
-from .core.clean import normalize_url
+from .core.clean import domain, name_key, normalize_url
 from .countries import MARKETS, market_label
 from .engine import run_research
-from .results import artifact, manifests, read_items
-from .schemas import REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest
+from .history import REJECTION_REASONS, load_history
+from .results import artifact, manifests, read_items, read_optional_items
+from .schemas import (
+    REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity,
+    DealerObservation, DealerResult, Manifest,
+)
 from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
 
 BUSINESS_TYPES = {
@@ -42,6 +47,7 @@ STATUSES = {
 LOCAL_ADDRESSES = ("localhost", "127.0.0.1", "::1")
 PROGRESS = {
     "Checking previous output bundles": "正在读取同一检索范围的历史结果，用于跳过已见记录。",
+    "Loading verified businesses from saved jobs": "正在读取已保存的企业记录，查找可直接复用的结果。",
     "Previous completed tasks in this scope:": "读取到的同范围历史任务数",
     "Loading offline demonstration data": "正在加载离线演示数据。本轮不会向第三方 API 发请求。",
     "Searching for official business websites": "正在用 Tavily 搜索企业官网和销售页面。",
@@ -54,6 +60,7 @@ PROGRESS = {
     "Looking up a public business email with Hunter": "官网未找到通用商务邮箱，正在通过 Hunter 补查公开地址。",
     "Verifying a public business email with Hunter": "正在用 Hunter 验证找到的商务邮箱。",
     "Businesses retained after evidence checks:": "通过证据核验并保留的企业数",
+    "Reusable businesses loaded from history:": "直接复用的历史经销商数",
     "Searching YouTube by view count": "正在通过 YouTube Data API 按播放量寻找近期视频。",
     "Searching recent uploads and popular YouTube videos": "正在通过 YouTube Data API 分别查找最近上传和热门视频。",
     "YouTube video IDs returned in this batch:": "本批 YouTube 搜索返回的视频 ID 数",
@@ -86,7 +93,7 @@ EMAIL_STATUSES = {
     "invalid": ("Invalid", "无效"),
 }
 PROGRESS_PHASES = (
-    (20, ("Checking previous", "Loading offline"), ("Loading search scope", "读取检索范围")),
+    (20, ("Checking previous", "Loading offline", "Loading verified"), ("Loading search scope", "读取检索范围")),
     (35, ("Searching", "Tavily search query", "YouTube video IDs"), ("Searching sources", "搜索来源")),
     (55, ("Tavily retrieving", "Retrieving Tavily", "YouTube videos matching"),
      ("Retrieving candidate details", "读取候选详情")),
@@ -119,6 +126,8 @@ CANDIDATE_REASONS = {
     "relevance": ("Topic relevance check", "主题相关性核验"),
     "passed_checks": ("Passed the checks for this run", "通过本轮核验"),
     "unfinished": ("Review did not finish", "本轮未完成核验"),
+    "cached_rejection": ("Reused a recent decision to exclude this candidate", "复用近期排除记录，未重复核验"),
+    "reused_history": ("Reused a saved verified business", "复用历史已核验企业"),
 }
 
 
@@ -188,10 +197,17 @@ def explain_empty_dealer_job(manifest, stats, tr):
 
 
 def display_dealers(rows, directory, manifest, tr):
-    if not rows:
+    if manifest.is_mock:
+        if rows:
+            st.dataframe([{"name": row["name"], "country": row["country"]} for row in rows],
+                         hide_index=True, column_config={"name": tr("Company", "公司名"), "country": tr("Country", "国家")})
         return
+
+    request = BusinessRequest.model_validate_json(artifact(directory, manifest.files["request.json"]).read_bytes())
+    result = DealerResult.model_validate_json(artifact(directory, manifest.files["dealers.json"]).read_bytes())
+    history = load_history(directory.parent, request, False, result.collected_at, before=result.collected_at)
     activity_file = manifest.files.get("dealer_activity.json")
-    activities = {}
+    activities = {str(key): activity for key, activity in history.dealer_activity.items()}
     if activity_file:
         try:
             entries = read_items(artifact(directory, activity_file))
@@ -201,32 +217,68 @@ def display_dealers(rows, directory, manifest, tr):
         except (OSError, ValueError, KeyError):
             st.warning(tr("Some business updates could not be loaded.", "部分运营动态无法读取。"))
 
-    table = []
-    for row in rows:
-        data = {"name": row["name"]}
-        if not manifest.is_mock:
-            status = row["email_status"]
-            activity = activities.get(row["company_id"])
-            unavailable = tr("No sourced update", "未找到有来源的动态") if activity_file else tr(
-                "Not collected in this run", "此轮未采集")
-            data.update(
-                email=row.get("email") or "—",
-                email_status=tr(*EMAIL_STATUSES.get(status, (status, status))),
-                activity=f"{activity.published_on} · {activity.quote}" if activity else unavailable,
-            )
-        data["country"] = row["country"]
-        table.append(data)
-    st.dataframe(table, hide_index=True, column_config={
+    labels = {
+        "new": tr("New this run", "本轮新增"),
+        "old": tr("Previously verified", "以前已确认"),
+        "invalid": tr("Did not qualify", "未通过核验"),
+    }
+    colors = {"new": "#dbeafe", "old": "#dcfce7", "invalid": "#fef3c7"}
+    counted = Counter()
+    table, by_company = [], {}
+    names, hosts = set(), set()
+    for row in rows + [dealer.model_dump(mode="json") for dealer in history.dealers.values()]:
+        key = name_key(row["name"])
+        host = domain(normalize_url(row["website"]))
+        if host in hosts or (key and key in names):
+            continue
+        hosts.add(host)
+        names.add(key)
+        by_company[row["company_id"]] = row
+        kind = "old" if host in history.domains or key in history.companies else "new"
+        counted[kind] += 1
+        activity = activities.get(row["company_id"])
+        table.append({
+            "name": row["name"], "email": row.get("email") or "—",
+            "email_status": tr(*EMAIL_STATUSES[row["email_status"]]),
+            "activity": f"{activity.published_on} · {activity.quote}" if activity else "—",
+            "group": labels[kind], "reason": "—", "checked": row["collected_at"][:10], "_kind": kind,
+        })
+    observations = dict(history.observations)
+    for entry in read_optional_items(directory, manifest, "dealer_candidates.json", DealerObservation):
+        if entry.outcome == "kept" or (entry.outcome == "excluded" and entry.reason in REJECTION_REASONS):
+            observations[entry.domain] = entry
+    for host, item in observations.items():
+        if host in history.domains or host in hosts or item.outcome != "excluded" or item.reason not in REJECTION_REASONS:
+            continue
+        counted["invalid"] += 1
+        reason = (tr("Local operations or sales evidence could not be confirmed", "未能确认本地经营或销售证据")
+                  if item.reason == "business_evidence" else tr(*CANDIDATE_REASONS[item.reason]))
+        table.append({
+            "name": item.label, "email": "—", "email_status": "—", "activity": "—",
+            "group": labels["invalid"], "reason": reason, "checked": item.observed_at.date().isoformat(),
+            "_kind": "invalid",
+        })
+
+    st.markdown(tr("**Cumulative dealer records**", "**累计经销商记录**"))
+    st.caption(" · ".join(f"{labels[kind]} {counted[kind]}" for kind in labels))
+    if not table:
+        return
+    order = {kind: index for index, kind in enumerate(labels)}
+    frame = DataFrame(sorted(table, key=lambda row: order[row["_kind"]]))
+    styling = frame.drop(columns="_kind").style.apply(
+        lambda row: [f"background-color: {colors[frame.at[row.name, '_kind']]}; color: #18212f"] * len(row), axis=1,
+    )
+    st.dataframe(styling, hide_index=True, column_config={
         "name": st.column_config.TextColumn(tr("Company", "公司名"), width="medium"),
         "email": st.column_config.TextColumn(tr("Business email", "商务邮箱"), width="medium"),
         "email_status": tr("Email status", "邮箱状态"),
         "activity": st.column_config.TextColumn(tr("Business updates", "运营动态"), width="large"),
-        "country": tr("Country", "国家"),
+        "group": tr("Result status", "检索状态"),
+        "reason": st.column_config.TextColumn(tr("Why excluded", "未通过原因"), width="large"),
+        "checked": tr("Last checked", "最近核验日期"),
     })
-    if manifest.is_mock:
+    if not by_company:
         return
-
-    by_company = {row["company_id"]: row for row in rows}
     company_id = st.selectbox(
         tr("Company details", "查看公司详情"), tuple(by_company),
         format_func=lambda key: by_company[key]["name"], key=f"dealer-detail-{manifest.job_id}",
@@ -350,8 +402,10 @@ def research_form(kind, tr, chinese, *, modes, live_default):
         )
         params["only_new"] = st.checkbox(
             tr("Only return new discoveries", "只返回新发现"), value=True, key=f"{kind}-only-new",
-            help=tr("Skip records already exported for the same topic or market and industry. New matches depend on available sources.",
-                    "同一主题或市场与行业下，跳过已导出的记录。这轮有多少新结果取决于可用来源。"),
+            help=(tr("Turn off to reuse matching businesses verified in the last 7 days before searching again.",
+                     "关闭后优先复用最近 7 天内已核验且符合条件的记录，数量不够再联网查。")
+                  if kind == "business" else tr("Skip records already exported for the same topic.",
+                                                "跳过同一主题下已导出的记录。")),
         )
         params["notes"] = st.text_area(tr("Notes", "补充要求"), max_chars=1000)
         submitted = st.form_submit_button(tr("Run Research", "开始检索"))
@@ -459,6 +513,9 @@ def show_research_scope(data, settings, mock, tr):
         country, industry = data["country"], settings.redact(data["industry"])
         kind = tr(*BUSINESS_TYPES[data["business_type"]])
         st.text(tr(f"Market {country} · Industry {industry} · {kind}", f"市场 {country} · 行业 {industry} · {kind}"))
+        if not data["only_new"] and not mock:
+            st.caption(tr("Matching verified records are reused first. The engine searches for more if needed.",
+                          "优先复用符合条件的历史记录，数量不够时再联网补查。"))
     else:
         topic, days, analyze_top = settings.redact(data["topic"]), data["days"], data["analyze_top"]
         platform, kind = tr(*PLATFORMS[data["platform"]]), tr(*CONTENT_TYPES[data["content_type"]])
@@ -477,6 +534,8 @@ def show_research_summary(result, elapsed, tr):
     count, limit = len(result.items), result.stats["requested_count"]
     st.write(tr(f"Kept {count} of up to {limit} results in {elapsed:.1f}s.",
                 f"本轮保留 {count} 条，上限 {limit} 条，耗时 {elapsed:.1f} 秒。"))
+    if reused := result.stats.get("reused_dealers"):
+        st.write(tr(f"Reused {reused} records from history.", f"其中 {reused} 条直接复用历史记录。"))
     if "skipped_seen" in result.stats:
         skipped = result.stats["skipped_seen"]
         st.write(tr(f"Skipped {skipped} unique previously seen candidates.", f"跳过 {skipped} 个历史已见候选。"))

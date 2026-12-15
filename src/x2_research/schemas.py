@@ -108,6 +108,14 @@ class DealerActivity(Model):
     source_url: URL
 
 
+class DealerObservation(Model):
+    domain: str
+    label: str
+    outcome: Literal["found", "checking", "kept", "excluded", "unavailable", "pending"]
+    reason: str
+    observed_at: datetime
+
+
 class Content(Model):
     content_id: UUID
     platform: Literal["youtube", "web"]
@@ -166,6 +174,7 @@ class ResearchResult(Model):
     _manifest: Manifest | None = PrivateAttr(default=None)
     _briefs: list[Blueprint] = PrivateAttr(default_factory=list)
     _dealer_activity: list[DealerActivity] = PrivateAttr(default_factory=list)
+    _dealer_observations: list[DealerObservation] = PrivateAttr(default_factory=list)
     _trace: list[ResearchTraceEntry] = PrivateAttr(default_factory=list)
 
     @property

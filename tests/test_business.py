@@ -8,8 +8,9 @@ import respx
 
 from x2_research import research_business
 from x2_research.core.llm import Gemini
+from x2_research.history import load_history
 from x2_research.providers.hunter import verifier_status
-from x2_research.schemas import utcnow
+from x2_research.schemas import BusinessRequest, utcnow
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
@@ -109,3 +110,40 @@ def test_candidates_outside_review_limit_are_not_marked_rejected(monkeypatch):
     assert (candidate.outcome, candidate.reason, candidate.rank, candidate.review_limit) == (
         "pending", "candidate_limit", 4, 3,
     )
+
+
+@respx.mock
+def test_live_dealers_reuse_approved_records_and_skip_recent_rejections(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "fictional-tavily-fixture")
+    monkeypatch.setenv("GEMINI_API_KEY", "fictional-gemini-fixture")
+    search = respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": f"https://{host}.example/"} for host in ("reject", "approved")],
+    }))
+    extract = respx.post("https://api.tavily.com/extract").mock(side_effect=lambda request: httpx.Response(200, json={
+        "results": [{"url": url, "raw_content": "FPV dealer operating in Japan"}
+                    for url in json.loads(request.content)["urls"]],
+    }))
+
+    def identify(self, text, prompt, model, **kwargs):
+        return model(candidates=[
+            {"hostname": "reject.example", "eligible": False, "rejection_reason": "not_a_seller"},
+            {"hostname": "approved.example", "eligible": True, "name": "Approved FPV", "business_type": "dealer",
+             "eligibility_evidence": [{"quote": "FPV dealer operating in Japan", "source_url": "https://approved.example/"}]},
+        ])
+
+    monkeypatch.setattr(Gemini, "structured", identify)
+    request = BusinessRequest(limit=1, find_email=False)
+    first = research_business(request)
+    assert first.status == "success"
+    assert "dealer_candidates.json" in first._manifest.files
+    seen_search, seen_extract = search.call_count, extract.call_count
+    second = research_business(request)
+    assert second.items == first.items and second.stats["reused_dealers"] == 1
+    assert second.stats["provider_attempts"] == {}
+    assert search.call_count == seen_search and extract.call_count == seen_extract
+    third = research_business(request.model_copy(update={"only_new": True}))
+    assert third.stats["candidate_reasons"]["cached_rejection"] == 1
+    assert third.stats["discovery_outcome"] == "no_new_results"
+    assert search.call_count > seen_search and extract.call_count == seen_extract
+    history = load_history(Path(first.output_dir).parent, request, False, utcnow() + timedelta(days=2))
+    assert "reject.example" not in history.recent_rejections

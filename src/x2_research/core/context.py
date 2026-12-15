@@ -38,9 +38,11 @@ class ResearchContext:
         self.dealer_activity = []
         self.candidates = candidates
         self.candidate_outcomes = {}
+        self.candidate_labels = {}
 
     def candidate(self, key, label, outcome, reason="", *, rank=None, review_limit=None):
         self.candidate_outcomes[key] = (outcome, reason)
+        self.candidate_labels[key] = label[:180]
         if self.candidates is not None:
             self.candidates(CandidateUpdate(self.settings.redact(key), self.settings.redact(label[:180]),
                                             outcome, reason, rank, review_limit))

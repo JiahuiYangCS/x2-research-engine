@@ -65,6 +65,8 @@ Job 目录包括原始标准化输入 `request.json`、[manifest.json](schemas/m
 
 实查任务有经销商结果时可附 `dealer_activity.json`，其中的 `items` 按 `company_id` 关联经销商。收录近一年内有明确日期、来源和原文的运营动态，分别写入 `published_on`、`source_url` 和 `quote`。未找到证据时该公司没有对应记录。
 
+新版经销商任务通过 `dealer_candidates.json` 按域名保存候选状态、原因和观察时间。重复查看同一市场和行业的结果时，应用从已保存任务合并累计名单。关闭「只返回新发现」时，优先复用七天内已核验且符合企业类型、补充要求和邮箱设置的记录。相同检索条件下，最近一天已核验为不符合的候选可跳过重复取页和模型核验。
+
 ```sh
 python examples/read_dealers.py examples/dealers_sample.json
 ```

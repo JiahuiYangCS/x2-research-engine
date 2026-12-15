@@ -145,6 +145,49 @@ show_candidate_table({event.key: event}, lambda en, zh: zh)
     assert any("排除 0 · 未核验 1" in entry.value for entry in app.caption)
 
 
+def test_saved_dealer_archive_labels_new_previous_and_rejected(tmp_path):
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from x2_research.core.export import export
+    from x2_research.schemas import BusinessRequest, Dealer, DealerObservation, DealerResult, utcnow
+
+    now = utcnow()
+    request = BusinessRequest()
+
+    def save(host, name, collected, observations=()):
+        dealer = Dealer(company_id=uuid4(), name=name, country="JP", website=f"https://{host}.example/",
+                        business_type="dealer", source_urls=[f"https://{host}.example/"], collected_at=collected)
+        result = DealerResult(job_id=uuid4(), task_type="business", status="success",
+                              collected_at=collected, items=[dealer], stats={"result_count": 1})
+        result._dealer_observations = list(observations)
+        export(tmp_path, request, result)
+        return result
+
+    save("prior", "Earlier FPV", now - timedelta(days=1))
+    current = save("new", "New FPV", now, [
+        DealerObservation(domain="invalid.example", label="invalid.example", outcome="excluded",
+                          reason="not_a_seller", observed_at=now),
+        DealerObservation(domain="pending.example", label="pending.example", outcome="pending",
+                          reason="candidate_limit", observed_at=now),
+    ])
+    app = AppTest.from_string(f"""
+from pathlib import Path
+from x2_research.results import read_items
+from x2_research.schemas import Manifest
+from x2_research.web import display_dealers
+
+directory = Path({current.output_dir!r})
+manifest = Manifest.model_validate_json((directory / "manifest.json").read_bytes())
+display_dealers(read_items(directory / "dealers.json"), directory, manifest, lambda en, zh: zh)
+""").run()
+    assert not app.exception
+    data = app.dataframe[0]
+    assert list(data.value["group"]) == ["本轮新增", "以前已确认", "未通过核验"]
+    assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "invalid.example"]
+    assert all(color in data.proto.arrow_data.styler.styles for color in ("#dbeafe", "#dcfce7", "#fef3c7"))
+
+
 def test_streamlit_explains_empty_dealer_search_and_can_include_history(monkeypatch, tmp_path):
     from uuid import uuid4
 

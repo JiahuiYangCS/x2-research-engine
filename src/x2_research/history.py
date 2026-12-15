@@ -8,8 +8,14 @@ from hashlib import sha256
 
 from .core.clean import domain, name_key, normalize_url
 from .core.locking import file_lock
-from .results import artifact, manifests
-from .schemas import REQUEST, ContentResult, DealerResult
+from .results import artifact, manifests, read_optional_items
+from .schemas import REQUEST, ContentResult, Dealer, DealerActivity, DealerObservation, DealerResult
+
+REJECTION_REASONS = {"business_evidence", "missing_market_evidence", "missing_sales_evidence",
+                     "not_a_seller", "unverified_source", "business_type", "directory"}
+REUSABLE_REJECTIONS = REJECTION_REASONS - {"unverified_source", "business_type", "directory"}
+DEALER_CACHE_AGE = timedelta(days=7)
+REJECTION_CACHE_AGE = timedelta(days=1)
 
 
 def term_key(text):
@@ -39,6 +45,11 @@ class DiscoveryHistory:
     companies: set[str] = field(default_factory=set)
     urls: set[str] = field(default_factory=set)
     skipped: set[str] = field(default_factory=set)
+    dealers: dict[str, Dealer] = field(default_factory=dict)
+    reusable_dealers: dict[str, Dealer] = field(default_factory=dict)
+    dealer_activity: dict = field(default_factory=dict)
+    observations: dict[str, DealerObservation] = field(default_factory=dict)
+    recent_rejections: set[str] = field(default_factory=set)
 
     def repeated(self, value, known):
         if value and value in known:
@@ -47,38 +58,67 @@ class DiscoveryHistory:
         return False
 
 
-def load_history(output_dir, request, mock, now):
+def load_history(output_dir, request, mock, now, *, before=None):
     history = DiscoveryHistory()
     scope = collection_scope(request)
     is_business = request.task_type == "business"
     data_file = "dealers.json" if is_business else "content.json"
     model = DealerResult if is_business else ContentResult
     youtube_cutoff = now - timedelta(days=30)
+    bundles = []
     for directory, manifest in manifests(output_dir):
         if manifest.task_type != request.task_type or manifest.is_mock != mock or data_file not in manifest.files:
             continue
         # A cancelled run can still have delivered records. A failed run does not advance discovery.
-        if not manifest.result_count and manifest.status != "success":
+        if not manifest.result_count and manifest.status != "success" and "dealer_candidates.json" not in manifest.files:
             continue
         try:
             saved = REQUEST.validate_json(artifact(directory, manifest.files["request.json"]).read_bytes())
             if collection_scope(saved) != scope:
                 continue
             data = model.model_validate_json(artifact(directory, manifest.files[data_file]).read_bytes())
-            if data.job_id != manifest.job_id or data.is_mock != mock:
+            if data.job_id != manifest.job_id or data.is_mock != mock or (before is not None and data.collected_at >= before):
                 continue
+            bundles.append((directory, manifest, saved, data))
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+    decided_domains = set()
+    for directory, manifest, saved, data in sorted(bundles, key=lambda entry: entry[3].collected_at, reverse=True):
+        archive_only = is_business and data.stats.get("reused_dealers") and not data.stats.get("provider_attempts")
+        if not archive_only and (manifest.result_count or manifest.status == "success"):
             history.previous_runs += 1
+        if is_business:
+            same_notes = saved.notes == request.notes
+            reuse_contacts = (saved.find_email, saved.verify_email) == (request.find_email, request.verify_email)
             for item in data.items:
-                if is_business:
-                    if host := domain(normalize_url(item.website)):
-                        history.domains[host] = None
-                    if company := name_key(item.name):
-                        history.companies.add(company)
-                elif mock or item.platform != "youtube" or (
+                host = domain(normalize_url(item.website))
+                if not host:
+                    continue
+                history.domains[host] = None
+                if company := name_key(item.name):
+                    history.companies.add(company)
+                if same_notes and request.business_type in ("all", item.business_type):
+                    history.dealers.setdefault(host, item)
+                    if reuse_contacts and item.collected_at >= now - DEALER_CACHE_AGE:
+                        history.reusable_dealers.setdefault(host, item)
+            for activity in read_optional_items(directory, manifest, "dealer_activity.json", DealerActivity):
+                history.dealer_activity.setdefault(activity.company_id, activity)
+            if same_notes and saved.business_type == request.business_type:
+                for entry in read_optional_items(directory, manifest, "dealer_candidates.json", DealerObservation):
+                    decided = entry.outcome == "kept" or (
+                        entry.outcome == "excluded" and entry.reason in REJECTION_REASONS
+                    )
+                    if decided:
+                        history.observations.setdefault(entry.domain, entry)
+                        if (entry.domain not in decided_domains and entry.reason in REUSABLE_REJECTIONS
+                                and entry.observed_at >= now - REJECTION_CACHE_AGE):
+                            history.recent_rejections.add(entry.domain)
+                        decided_domains.add(entry.domain)
+        else:
+            for item in data.items:
+                if mock or item.platform != "youtube" or (
                     item.collected_at.tzinfo is not None and item.collected_at > youtube_cutoff
                 ):
                     if url := normalize_url(item.url):
                         history.urls.add(url)
-        except (KeyError, ValueError, OSError):
-            continue
     return history

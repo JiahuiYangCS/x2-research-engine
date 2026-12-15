@@ -157,11 +157,32 @@ def comparable_sort(dealers):
 
 
 def workflow(req, ctx):
+    archive = ctx.history
+    names = set()
+    reused_domains = set()
+    if archive and not req.only_new:
+        for host, dealer in archive.reusable_dealers.items():
+            company = name_key(dealer.name)
+            if company in names:
+                continue
+            names.add(company)
+            reused_domains.add(host)
+            ctx.items.append(dealer)
+            if activity := archive.dealer_activity.get(dealer.company_id):
+                ctx.dealer_activity.append(activity)
+            ctx.candidate(host, dealer.name, "kept", "reused_history")
+            if len(ctx.items) >= req.limit:
+                break
+        if reused_domains:
+            ctx.stats["reused_dealers"] = len(reused_domains)
+            ctx.progress(f"Reusable businesses loaded from history: {len(reused_domains)}")
+            if len(ctx.items) >= req.limit:
+                return
     if not all([ctx.available("tavily"), ctx.available("gemini")]):
         return
     ctx.progress("Searching for official business websites")
     hosts = defaultdict(list)
-    history = ctx.history
+    history = archive if req.only_new else None
     pass_number = history.previous_runs if history else 0
     excluded = list(history.domains)[:40] if history else []
     search_queries = queries(req.country, req.industry, req.business_type, pass_number)
@@ -176,8 +197,12 @@ def workflow(req, ctx):
                 continue
             if any(host == site or host.endswith("." + site) for site in DIRECTORIES):
                 ctx.candidate(host, host, "excluded", "directory")
+            elif host in reused_domains:
+                continue
             elif history and history.repeated(host, history.domains):
                 ctx.candidate(host, host, "excluded", "history")
+            elif archive and host in archive.recent_rejections:
+                ctx.candidate(host, host, "excluded", "cached_rejection")
             else:
                 hosts[host].append(page.url)
                 ctx.candidate(host, host, "found", "search_result")
@@ -224,7 +249,6 @@ def workflow(req, ctx):
     ctx.stats["readable_domains"] = sum(bool(pages) for pages in pages_by_host.values())
     ctx.stats["dealer_decisions"] = 0
     ctx.progress(f"Domains with readable pages for Gemini: {ctx.stats['readable_domains']}")
-    names = set()
     for host, identity in identify_candidates(req, ctx, pages_by_host):
         ctx.stats["dealer_decisions"] += 1
         pages = pages_by_host[host]

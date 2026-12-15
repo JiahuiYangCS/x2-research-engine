@@ -32,3 +32,12 @@ def artifact(directory, relative):
 
 def read_items(path):
     return json.loads(path.read_text(encoding="utf-8"))["items"]
+
+
+def read_optional_items(directory, manifest, filename, model):
+    if filename in manifest.files:
+        try:
+            return [model.model_validate(item) for item in read_items(artifact(directory, manifest.files[filename]))]
+        except (KeyError, ValueError, TypeError, OSError):
+            pass
+    return []
