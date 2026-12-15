@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 from subprocess import SubprocessError
+from time import monotonic
 from uuid import uuid4
 
 import streamlit as st
@@ -38,17 +39,32 @@ STATUSES = {
 PROVIDERS = {"tavily": "Tavily", "gemini": "Google Gemini", "hunter": "Hunter", "youtube": "YouTube Data API"}
 LOCAL_ADDRESSES = ("localhost", "127.0.0.1", "::1")
 PROGRESS = {
-    "Checking previous output bundles": "正在检查历史任务",
-    "Loading offline demonstration data": "正在加载离线演示数据",
-    "Searching for official business websites": "正在搜索企业官网",
-    "Extracting pages for": "正在提取候选域名页面 ·",
-    "Checking candidate": "正在核验候选企业",
-    "Searching YouTube by view count": "正在搜索 YouTube 热门视频",
-    "Searching recent uploads and popular YouTube videos": "正在搜索 YouTube 近期上传和热门视频",
-    "Searching recent public web content": "正在搜索近期公开网页",
-    "Verifying webpage relevance and date": "正在核验网页相关性和发布日期",
-    "Analyzing video": "正在分析视频",
-    "Writing validated output files": "正在写入已校验的输出文件",
+    "Checking previous output bundles": "正在读取同一检索范围的历史结果，用于跳过已见记录。",
+    "Previous completed tasks in this scope:": "读取到的同范围历史任务数",
+    "Loading offline demonstration data": "正在加载离线演示数据。本轮不会向第三方 API 发请求。",
+    "Searching for official business websites": "正在用 Tavily 搜索企业官网和销售页面。",
+    "Tavily search query:": "Tavily 搜索词进度",
+    "Candidate domains selected for page retrieval:": "筛选后准备提取页面的候选域名数",
+    "Tavily retrieving official pages for domains:": "Tavily 正在提取首页、业务和联系方式 · 涉及域名数",
+    "Readable website pages retrieved:": "成功提取的企业网页数",
+    "Domains with readable pages for Gemini:": "有可读证据、可提交 Gemini 核验的候选域名数",
+    "Checking candidate": "Gemini 正在分批核验企业地区、行业与销售证据 · 候选序号",
+    "Looking up a public business email with Hunter": "官网未找到通用商务邮箱，正在通过 Hunter 补查公开地址。",
+    "Verifying a public business email with Hunter": "正在用 Hunter 验证找到的商务邮箱。",
+    "Businesses retained after evidence checks:": "通过证据核验并保留的企业数",
+    "Searching YouTube by view count": "正在通过 YouTube Data API 按播放量寻找近期视频。",
+    "Searching recent uploads and popular YouTube videos": "正在通过 YouTube Data API 分别查找最近上传和热门视频。",
+    "YouTube video IDs returned in this batch:": "本批 YouTube 搜索返回的视频 ID 数",
+    "YouTube videos matching date and type in this batch:": "此批去重后符合日期和类型的 YouTube 视频数",
+    "Checking YouTube titles and descriptions with keywords": "改用标题和简介关键词做相关性筛选。",
+    "Searching recent public web content": "正在用 Tavily 查找近期公开网页。",
+    "Web pages selected for retrieval with Tavily:": "选入 Tavily 正文提取的网页数",
+    "Retrieving Tavily web pages:": "Tavily 正在提取网页 · 候选序号",
+    "Verifying webpage relevance and date with Gemini, readable page:": "Gemini 正在核验主题相关性和发布日期证据 · 可读网页序号",
+    "YouTube videos retained before the result limit:": "应用单轮上限前保留的相关 YouTube 视频数",
+    "Web results retained before the result limit:": "应用单轮上限前通过核验的网页数",
+    "Analyzing video": "正在尝试生成视频分析 · 视频序号",
+    "Writing validated output files": "正在写入已校验的 CSV、JSON 和任务清单。",
 }
 ERRORS = {
     "missing_api_key": "缺少 API Key。请在「API 密钥配置」中填写，或改用模拟模式。",
@@ -260,13 +276,54 @@ def show_progress(message, chinese):
     st.write(message)
 
 
+def show_research_scope(data, settings, mock, tr):
+    scope = tr("Offline demo", "模拟模式") if mock else tr("Live search", "实查模式")
+    discovery = tr("new results only", "只返回新发现") if data["only_new"] else tr(
+        "include previously seen results", "允许返回已见结果")
+    limit = data["limit"]
+    st.text(tr(f"{scope} · Up to {limit} results · {discovery}", f"{scope} · 本轮最多 {limit} 条 · {discovery}"))
+    if data["task_type"] == "business":
+        country, industry = data["country"], settings.redact(data["industry"])
+        kind = tr(*BUSINESS_TYPES[data["business_type"]])
+        st.text(tr(f"Market {country} · Industry {industry} · {kind}", f"市场 {country} · 行业 {industry} · {kind}"))
+    else:
+        topic, days, analyze_top = settings.redact(data["topic"]), data["days"], data["analyze_top"]
+        platform, kind = tr(*PLATFORMS[data["platform"]]), tr(*CONTENT_TYPES[data["content_type"]])
+        st.text(tr(
+            f"Topic {topic} · {platform} · {kind} · Last {days} days · Analyze up to {analyze_top} videos",
+            f"主题 {topic} · {platform} · {kind} · 最近 {days} 天 · 最多分析 {analyze_top} 个视频",
+        ))
+
+
+def show_research_summary(result, elapsed, tr):
+    count, limit = len(result.items), result.stats["requested_count"]
+    st.write(tr(f"Kept {count} of up to {limit} results in {elapsed:.1f}s.",
+                f"本轮保留 {count} 条，上限 {limit} 条，耗时 {elapsed:.1f} 秒。"))
+    if "skipped_seen" in result.stats:
+        skipped = result.stats["skipped_seen"]
+        st.write(tr(f"Skipped {skipped} unique previously seen candidates.", f"跳过 {skipped} 个历史已见候选。"))
+    if result.stats.get("discovery_outcome") == "no_new_results":
+        st.write(tr("The search finished with no new matches.", "本轮已完成核验，没有找到符合条件的新增记录。"))
+    if "video_analyzed" in result.stats:
+        analyzed, metadata = result.stats["video_analyzed"], result.stats["metadata_only"]
+        st.write(tr(f"Video briefs: {analyzed} based on media, {metadata} based on metadata only.",
+                    f"视频分析：{analyzed} 条基于实际画面，{metadata} 条仅基于标题和简介。"))
+    if attempts := result.stats.get("provider_attempts"):
+        counts = " · ".join(f"{PROVIDERS.get(name, name)} {number}" for name, number in attempts.items())
+        st.caption(tr(f"API requests including retries · {counts}", f"API 请求次数（含重试）· {counts}"))
+    for error in result.errors:
+        message = tr(error.message, ERRORS.get(error.code, error.message))
+        st.warning(f"{PROVIDERS.get(error.provider, error.provider) or tr('Research', '检索')} · {message}")
+
+
 def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None):
     local = st.get_option("server.address") in LOCAL_ADDRESSES
     try:
-        keys = manager.settings().keys
+        settings = manager.settings()
     except ValueError:
         st.error(tr("Review the local configuration in API Configuration.", "请在「API 密钥配置」核对运行配置。"))
         return
+    keys = settings.keys
     web_available = bool(keys["tavily"] and keys["gemini"])
     youtube_available = bool(keys["youtube"])
     live_available = web_available if section == "business" else web_available or youtube_available
@@ -289,9 +346,14 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None)
         data, mock = submitted
         try:
             with st.status(tr("Running research", "正在检索"), expanded=True) as state:
+                started = monotonic()
+                show_research_scope(data, settings, mock, tr)
                 result = run_research(data, mock=mock, config=manager.path, output_dir=output_dir,
                                       progress=lambda message: show_progress(message, chinese))
-                state.update(label=tr(*STATUSES[result.status]), state="error" if result.status == "failed" else "complete")
+                show_research_summary(result, monotonic() - started, tr)
+                status = tr(*STATUSES[result.status])
+                state.update(label=f"{tr('Research', '检索')} · {status}", expanded=True,
+                             state="error" if result.status == "failed" else "complete")
             st.session_state[storage_key] = result
         except ValidationError:
             st.session_state.pop(storage_key, None)

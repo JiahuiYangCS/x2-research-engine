@@ -96,6 +96,8 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
         next(button for button in app.button if button.label == "Run Research").click().run()
         assert not app.exception
         assert len(app.dataframe) == 1
+        assert any("new results only" in element.value for element in app.text)
+        assert any("Kept" in element.value and "of up to 10 results" in element.value for element in app.markdown)
         assert not {"website", "url", "source_urls"} & set(app.dataframe[0].value.columns)
         assert any("placeholders" in info.value for info in app.info)
         if section == "business":

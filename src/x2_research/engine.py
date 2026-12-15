@@ -33,6 +33,7 @@ def _execute(req, output_dir, mock, config, notify, stack):
             stack.enter_context(collection_lock(settings.output_dir, req, mock))
             notify("Checking previous output bundles")
             history = load_history(settings.output_dir, req, mock, stamp)
+            notify(f"Previous completed tasks in this scope: {history.previous_runs}")
         if mock:
             items, briefs = demo.run(req, stamp, notify, history)
         else:

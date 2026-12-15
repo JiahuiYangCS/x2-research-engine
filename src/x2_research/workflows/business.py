@@ -125,7 +125,9 @@ def workflow(req, ctx):
     history = ctx.history
     pass_number = history.previous_runs if history else 0
     excluded = list(history.domains)[:40] if history else []
-    for index, query in enumerate(queries(req.country, req.industry, req.business_type, pass_number)):
+    search_queries = queries(req.country, req.industry, req.business_type, pass_number)
+    for index, query in enumerate(search_queries):
+        ctx.progress(f"Tavily search query: {index + 1}/{len(search_queries)}")
         # Keep one unfiltered query so that directory pages on shared hosts can still surface.
         matches = ctx.call(lambda: ctx.tavily.search_web(
             query, max(8, req.limit), exclude_domains=excluded if index else ()), [])
@@ -137,6 +139,7 @@ def workflow(req, ctx):
     # Give domains that surfaced across multiple queries priority.
     candidates = sorted(hosts, key=lambda host: len(hosts[host]), reverse=True)[:req.limit * 3]
     ctx.stats["candidate_domains"] = len(candidates)
+    ctx.progress(f"Candidate domains selected for page retrieval: {len(candidates)}")
     if not candidates:
         return
 
@@ -144,7 +147,7 @@ def workflow(req, ctx):
              for host in candidates}
     initial = unique(url for host in candidates for url in [roots[host], *unique(hosts[host])[:2]])
     pages_by_url = {}
-    ctx.progress(f"Extracting pages for {len(candidates)} candidate domains")
+    ctx.progress(f"Tavily retrieving official pages for domains: {len(candidates)}")
     for batch in chunks(initial, 20):
         for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
             if not page.failed and domain(page.url) in roots and page.text:
@@ -163,6 +166,8 @@ def workflow(req, ctx):
 
     pages_by_host = {host: {url: page for url, page in pages_by_url.items() if domain(url) == host}
                      for host in candidates}
+    ctx.progress(f"Readable website pages retrieved: {len(pages_by_url)}")
+    ctx.progress(f"Domains with readable pages for Gemini: {sum(bool(pages) for pages in pages_by_host.values())}")
     names = set()
     for host, identity in identify_candidates(req, ctx, pages_by_host):
         pages = pages_by_host[host]
@@ -197,10 +202,12 @@ def workflow(req, ctx):
                 email = min(known, key=lambda key: ROLES.index(key.split("@")[0]))
                 email_sources = unique(known[email])
             elif ctx.available("hunter", optional=True):
+                ctx.progress("Looking up a public business email with Hunter")
                 email, email_sources = ctx.call(lambda: ctx.hunter.search(host), (None, []))
             if email:
                 email_status = "unverified"
                 if req.verify_email and ctx.available("hunter", optional=True):
+                    ctx.progress("Verifying a public business email with Hunter")
                     email_status = ctx.call(lambda: ctx.hunter.verify(email), "unknown")
 
         contact = normalize_url(identity.contact_url)
@@ -221,3 +228,4 @@ def workflow(req, ctx):
         if len(ctx.items) >= req.limit:
             break
     ctx.items[:] = comparable_sort(ctx.items)
+    ctx.progress(f"Businesses retained after evidence checks: {len(ctx.items)}")

@@ -56,12 +56,14 @@ def youtube_items(req, ctx, cutoff):
     for order, page_count in searches:
         pages = ctx.youtube.search(req.topic, cutoff, max(10, req.limit * 2), order=order, pages=page_count)
         while (ids := ctx.call(lambda: next(pages, None))) is not None:
+            ctx.progress(f"YouTube video IDs returned in this batch: {len(ids)}")
             new_ids = [code for code in ids if code not in seen]
             seen.update(new_ids)
             new_ids = [code for code in new_ids if not history or not history.repeated(video_url(code), history.urls)]
             videos = ctx.call(lambda: ctx.youtube.videos(new_ids, req.topic, ctx.now), [])
             eligible = [row for row in videos if row.published_at and cutoff <= row.published_at <= ctx.now
                         and matches(req, row.content_type)]
+            ctx.progress(f"YouTube videos matching date and type in this batch: {len(eligible)}")
             if not eligible:
                 continue
             data = {"topic": req.topic, "notes": req.notes, "videos": [
@@ -74,6 +76,7 @@ def youtube_items(req, ctx, cutoff):
                 items.extend(row for row in eligible if str(row.content_id) in accepted)
             else:
                 # Conservative fallback for a missing or unavailable model.
+                ctx.progress("Checking YouTube titles and descriptions with keywords")
                 words = [word for word in re.findall(r"\w+", req.topic.casefold()) if len(word) >= 2]
                 items.extend(row for row in eligible if words and all(
                     word in f"{row.title} {row.description or ''}".casefold() for word in words))
@@ -110,12 +113,16 @@ def web_items(req, ctx, cutoff):
                     sources.setdefault(page.url, page)
     results = []
     candidates = list(sources)[:req.limit * 3]
+    ctx.progress(f"Web pages selected for retrieval with Tavily: {len(candidates)}")
+    checked = 0
     for start in range(0, len(candidates), 15):
         batch = candidates[start:start + 15]
+        ctx.progress(f"Retrieving Tavily web pages: {start + 1}-{start + len(batch)}/{len(candidates)}")
         for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
             if page.failed or page.url not in sources or not page.text:
                 continue
-            ctx.progress("Verifying webpage relevance and date")
+            checked += 1
+            ctx.progress(f"Verifying webpage relevance and date with Gemini, readable page: {checked}")
             data = json.dumps({"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
                                "body": page.text, "url": page.url}, ensure_ascii=False)
             info = ctx.call(lambda: ctx.gemini.structured(data, WEB_CONTENT, WebDescription))
@@ -189,6 +196,10 @@ def workflow(req, ctx):
         ctx.progress("Searching recent public web content")
         web = web_items(req, ctx, cutoff)
     ctx.stats.update(youtube_candidates=len(youtube), web_candidates=len(web))
+    if req.platform in ("youtube", "all"):
+        ctx.progress(f"YouTube videos retained before the result limit: {len(youtube)}")
+    if req.platform in ("web", "all"):
+        ctx.progress(f"Web results retained before the result limit: {len(web)}")
     ctx.stats["ordering"] = "YouTube by API viewCount; web by verified date; separate platform groups"
     if req.platform == "all" and youtube and web and req.limit >= 2:
         youtube_slots = min(len(youtube), max((req.limit + 1) // 2, req.limit - len(web)))
