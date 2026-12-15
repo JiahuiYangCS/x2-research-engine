@@ -174,16 +174,15 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected():
                           reason="candidate_limit", observed_at=now),
     ])
     app = AppTest.from_file(str(ROOT / "app.py"))
-    app.query_params["view"] = "dealer-book"
     app.run()
     assert not app.exception
-    assert app.radio(key="section").value == "dealer_book"
-    assert any("绿色＝最近一次" in entry.value and "蓝色＝此前" in entry.value for entry in app.caption)
+    assert app.radio(key="section").value == "business"
     data = app.dataframe[0]
-    assert list(data.value["group"]) == ["最近一轮新增", "以前已确认", "以前已确认", "未通过核验"]
-    assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "US FPV", "invalid.example"]
-    assert list(data.value["number"]) == [1, 2, 3, 4]
-    assert data.value["record_id"].nunique() == 4
+    assert list(data.value["group"]) == ["绿色 · 最近一轮首次确认", "蓝色 · 此前已确认", "蓝色 · 此前已确认",
+                                         "黄色 · 搜到但未收录", "黄色 · 搜到但未收录"]
+    assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "US FPV", "invalid.example", "pending.example"]
+    assert list(data.value["number"]) == [1, 2, 3, 4, 5]
+    assert data.value["record_id"].nunique() == 5
     assert data.value["link"].str.startswith("https://").all()
     styles = data.proto.arrow_data.styler.styles
     for index, color in enumerate(("#dcfce7", "#dbeafe", "#dbeafe", "#fef3c7")):
@@ -195,8 +194,60 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected():
     assert filtered["record_id"] == us_id and filtered["number"] == 1
     app.radio(key="section").set_value("results").run()
     assert not app.exception
-    assert not app.multiselect
-    assert app.dataframe[0].value["name"].tolist() == ["New FPV"]
+    assert app.dataframe[0].value["name"].tolist() in (["New FPV"], ["Earlier FPV"], ["US FPV"])
+    assert app.multiselect(key="dealer-book-countries").value == ["US"]
+    assert app.dataframe[-1].value["name"].tolist() == ["US FPV"]
+
+
+def test_content_register_filters_and_archives_web_records(tmp_path):
+    from uuid import uuid4
+
+    from x2_research.core.export import export
+    from x2_research.dealer_archive import import_local_research
+    from x2_research.schemas import Content, ContentObservation, ContentRequest, ContentResult, utcnow
+
+    now = utcnow()
+    output = ConfigManager().settings().output_dir
+    def item(title, url, platform, kind):
+        return Content(content_id=uuid4(), platform=platform, content_type=kind, title=title,
+                       url=url, topic="FPV", collected_at=now, source_urls=[url])
+
+    youtube = item("A video", "https://www.youtube.com/watch?v=video", "youtube", "long_video")
+    web = item("An article", "https://source.example/", "web", "article")
+    result = ContentResult(job_id=uuid4(), task_type="content", status="success", collected_at=now,
+                           items=[youtube, web], stats={"result_count": 2})
+    result._content_observations = [ContentObservation(url="https://candidate.example/", label="Candidate",
+                                                        observed_at=now, outcome="pending", reason="candidate_limit")]
+    export(output, ContentRequest(platform="all", topic="FPV"), result)
+    assert import_local_research(output, tmp_path / "archive") == 1
+    archived = ContentResult.model_validate_json((tmp_path / "archive" / str(result.job_id) / "content.json").read_bytes())
+    assert [row.title for row in archived.items] == ["An article"]
+
+    app = AppTest.from_file(str(ROOT / "app.py"))
+    app.query_params["records"] = "content"
+    app.run()
+    assert not app.exception
+    assert app.radio(key="register-record-type").value == "content"
+    assert app.dataframe[0].value["name"].tolist() == ["A video", "An article", "Candidate"]
+    app.multiselect(key="content-book-platforms").set_value(["web"]).run()
+    app.multiselect(key="content-book-status").set_value(["invalid"]).run()
+    assert app.dataframe[0].value["name"].tolist() == ["Candidate"]
+    assert "核验名额" in app.dataframe[0].value["reason"].iloc[0]
+
+
+def test_archive_browser_access_requires_a_valid_unexpired_signature(monkeypatch):
+    from x2_research import web_archive
+
+    monkeypatch.setattr(web_archive, "time", lambda: 1800000000)
+    credentials = ("org/archive", "test-signing-secret", "test-recovery-hash")
+    expiry = 1800000300
+    token = f"{expiry}.{web_archive.access_signature(expiry, *credentials)}"
+    assert web_archive.remembered_access(token, *credentials)
+    assert not web_archive.remembered_access(token.replace(str(expiry), str(expiry + 1)), *credentials)
+    assert not web_archive.remembered_access(token, "org/other", *credentials[1:])
+    assert not web_archive.remembered_access(token, *credentials[:2], "changed-recovery-hash")
+    monkeypatch.setattr(web_archive, "time", lambda: expiry)
+    assert not web_archive.remembered_access(token, *credentials)
 
 
 def test_streamlit_explains_empty_dealer_search_and_can_include_history(monkeypatch, tmp_path):

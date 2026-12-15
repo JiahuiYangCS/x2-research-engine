@@ -9,12 +9,16 @@ import tempfile
 from pathlib import Path
 
 from .config_manager import restrict_file
-from .results import artifact, manifests
-from .schemas import BusinessRequest, DealerResult
+from .content_book import content_platform
+from .core.clean import normalize_url
+from .core.export import export
+from .results import artifact, manifests, read_optional_items
+from .schemas import BusinessRequest, ContentObservation, ContentRequest, ContentResult, DealerResult
 
 GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
 ARCHIVE_FILES = {"request.json", "dealers.json", "dealers.csv", "manifest.json",
-                 "dealer_activity.json", "dealer_candidates.json", "research_trace.json"}
+                 "dealer_activity.json", "dealer_candidates.json", "research_trace.json",
+                 "content.json", "content.csv", "briefs.json", "content_candidates.json"}
 
 
 class ArchiveError(Exception):
@@ -66,7 +70,11 @@ class DealerArchive:
             if self._git("clone", "--branch", "main", f"x2-archive:{self.repository}.git", str(checkout),
                          cwd=self.workspace.parent):
                 raise ArchiveError("The private archive could not be opened.")
-            checkout.rename(self.workspace)
+            try:
+                checkout.rename(self.workspace)
+            except OSError:
+                if not (self.workspace / ".git").is_dir():
+                    raise ArchiveError("The private archive could not be opened.") from None
 
     def refresh(self):
         if self._git("pull", "--rebase", "origin", "main"):
@@ -94,17 +102,24 @@ def archive_access_matches(code: str, expected_hash: str) -> bool:
     return hmac.compare_digest(hashlib.sha256(code.encode("ascii")).hexdigest(), expected_hash)
 
 
-def import_local_dealers(source: Path, destination: Path) -> int:
+def import_local_research(source: Path, destination: Path) -> int:
     imported = 0
     for directory, manifest in manifests(source):
-        if manifest.task_type != "business" or manifest.is_mock:
+        if manifest.is_mock:
             continue
         target = destination / directory.name
         if target.exists():
             continue
         try:
-            BusinessRequest.model_validate_json(artifact(directory, manifest.files["request.json"]).read_bytes())
-            result = DealerResult.model_validate_json(artifact(directory, manifest.files["dealers.json"]).read_bytes())
+            request_file = artifact(directory, manifest.files["request.json"])
+            if manifest.task_type == "business":
+                BusinessRequest.model_validate_json(request_file.read_bytes())
+                result = DealerResult.model_validate_json(artifact(directory, manifest.files["dealers.json"]).read_bytes())
+            else:
+                request = ContentRequest.model_validate_json(request_file.read_bytes())
+                if request.platform == "youtube":
+                    continue
+                result = ContentResult.model_validate_json(artifact(directory, manifest.files["content.json"]).read_bytes())
             if (result.job_id != manifest.job_id or result.is_mock or
                     any(name not in ARCHIVE_FILES or name != file for name, file in manifest.files.items())):
                 continue
@@ -115,10 +130,26 @@ def import_local_dealers(source: Path, destination: Path) -> int:
             continue
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".import-", dir=destination) as folder:
-            prepared = Path(folder) / "job"
-            prepared.mkdir()
-            for file in files:
-                shutil.copy2(file, prepared / file.name)
-            prepared.rename(target)
+            if manifest.task_type == "content":
+                items = [item for item in result.items if item.platform == "web" and content_platform(item.url) == "web"]
+                candidates = [item for item in read_optional_items(directory, manifest, "content_candidates.json", ContentObservation)
+                              if content_platform(normalize_url(item.url)) == "web"]
+                if not items and not candidates:
+                    continue
+                web_result = result.model_copy(update={"items": items, "errors": [], "stats": {"result_count": len(items)}})
+                web_result._content_observations = candidates
+                export(Path(folder), request, web_result)
+                prepared = Path(folder) / directory.name
+            else:
+                prepared = Path(folder) / "job"
+                prepared.mkdir()
+                for file in files:
+                    shutil.copy2(file, prepared / file.name)
+            try:
+                prepared.rename(target)
+            except OSError:
+                if target.is_dir():
+                    continue
+                raise
         imported += 1
     return imported

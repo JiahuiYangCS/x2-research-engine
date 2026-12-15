@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .core.clean import parse_date
-from .schemas import Manifest
+from .schemas import REQUEST, ContentResult, DealerResult, Manifest
 
 
 def manifests(output_dir):
@@ -54,3 +54,20 @@ def read_optional_items(directory, manifest, filename, model):
         except (KeyError, ValueError, TypeError, OSError):
             pass
     return []
+
+
+def live_research_bundles(roots, task_type):
+    jobs = {}
+    filename, model = ("dealers.json", DealerResult) if task_type == "business" else ("content.json", ContentResult)
+    for root in roots:
+        for directory, manifest in manifests(root):
+            if manifest.is_mock or manifest.task_type != task_type or manifest.job_id in jobs:
+                continue
+            try:
+                request = REQUEST.validate_json(artifact(directory, manifest.files["request.json"]).read_bytes())
+                result = model.model_validate_json(artifact(directory, manifest.files[filename]).read_bytes())
+            except (KeyError, ValueError, OSError):
+                continue
+            if request.task_type == task_type and result.job_id == manifest.job_id and not result.is_mock:
+                jobs[result.job_id] = (directory, manifest, request, result)
+    return sorted(jobs.values(), key=lambda item: (item[3].collected_at, item[3].job_id))

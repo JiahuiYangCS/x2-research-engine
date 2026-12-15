@@ -4,13 +4,17 @@ from pathlib import Path
 from uuid import uuid4
 
 from .config import Settings
+from .core.clean import normalize_url
 from .core.context import ResearchContext
 from .core.export import export
 from .core.http import ProviderError
 from .core.locking import LockBusy
 from .core.trace import ResearchTrace
 from .history import collection_lock, load_history
-from .schemas import REQUEST, BusinessRequest, ContentRequest, ContentResult, DealerObservation, DealerResult, JobError, utcnow
+from .schemas import (
+    REQUEST, BusinessRequest, ContentObservation, ContentRequest, ContentResult, DealerObservation, DealerResult,
+    JobError, utcnow,
+)
 from .workflows import business, content, mock as demo
 
 
@@ -33,7 +37,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
     notes, items, briefs, dealer_activity = [], [], [], []
     stats = {"requested_count": req.limit}
     status, settings, history = None, None, None
-    observations = []
+    observations, content_observations = [], []
     try:
         settings = Settings.load(config, output_dir)
         # Avoid including configured credentials even if accidentally pasted into notes.
@@ -59,6 +63,13 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
                         DealerObservation(domain=host, label=ctx.candidate_labels[host], outcome=outcome,
                                           reason=reason, observed_at=stamp)
                         for host, (outcome, reason) in ctx.candidate_outcomes.items()
+                    ]
+                else:
+                    content_observations = [
+                        ContentObservation(url=url, label=ctx.candidate_labels[key], outcome=outcome,
+                                           reason=reason, observed_at=stamp)
+                        for key, (outcome, reason) in ctx.candidate_outcomes.items()
+                        if (url := normalize_url(key))
                     ]
     except LockBusy:
         notes.append(JobError(code="collection_busy", message="Another research job is active for this collection. Retry after it finishes."))
@@ -106,6 +117,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
     result._briefs = [clean_model(brief) for brief in briefs]
     result._dealer_activity = [clean_model(activity) for activity in dealer_activity]
     result._dealer_observations = [clean_model(item) for item in observations]
+    result._content_observations = [clean_model(item) for item in content_observations]
     for entry in timeline.entries:
         if entry.status == "running":
             timeline.finish(entry, "interrupted")

@@ -1,7 +1,9 @@
 """Optional Streamlit interface. The core package remains independent."""
 import json
 import os
+import re
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 from subprocess import SubprocessError
 from time import monotonic
@@ -13,14 +15,15 @@ from pydantic import ValidationError
 
 from .config import KEY_NAMES, app_root
 from .config_manager import ConfigManager
+from .content_book import content_book, content_platform
 from .core.clean import normalize_url
 from .countries import MARKETS, market_label
-from .dealer_archive import ArchiveError
+from .dealer_archive import ArchiveError, import_local_research
 from .dealer_book import dealer_book
 from .engine import run_research
 from .results import artifact, manifests, read_items, read_optional_items, result_timestamp
 from .schemas import (
-    REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest,
+    REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest, utcnow,
 )
 from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
 from .web_archive import select_archive
@@ -38,7 +41,6 @@ CONTENT_TYPES = {
 PLATFORMS = {"youtube": ("YouTube", "YouTube"), "web": ("Web", "公开网页"), "all": ("Both", "两者")}
 SECTIONS = {
     "business": ("Business Research", "经销商检索"), "content": ("Content Research", "内容检索"),
-    "dealer_book": ("Dealer Register", "累计经销商记录"),
     "config": ("API Configuration", "API 密钥配置"), "results": ("Results and Exports", "结果与导出"),
     "check": ("System Check", "系统检查"), "integrations": ("Integrations", "上下游对接"),
 }
@@ -198,75 +200,116 @@ def explain_empty_dealer_job(manifest, stats, tr):
         ))
 
 
-def display_dealer_book(roots, tr):
-    entries, latest_job_id = dealer_book(roots)
-    labels = {
-        "new": tr("New in the latest run", "最近一轮新增"),
-        "old": tr("Previously verified", "以前已确认"),
-        "invalid": tr("Did not qualify", "未通过核验"),
+def register_labels(tr):
+    return {
+        "new": tr("Green · First confirmed in the latest run", "绿色 · 最近一轮首次确认"),
+        "old": tr("Blue · Confirmed in an earlier run", "蓝色 · 此前已确认"),
+        "invalid": tr("Yellow · Found but not included", "黄色 · 搜到但未收录"),
     }
-    colors = {"new": "#dcfce7", "old": "#dbeafe", "invalid": "#fef3c7"}
-    st.subheader(tr("Dealer Register", "累计经销商记录"))
-    st.caption(tr(
-        "Green: first confirmed in the latest completed search · Blue: confirmed earlier · Yellow: found but did not qualify",
-        "绿色＝最近一次完成的检索中首次确认 · 蓝色＝此前已确认 · 黄色＝搜到但未通过核验",
-    ))
-    if not entries:
-        st.info(tr("No live dealer records are available in this session.", "当前会话暂无实查经销商记录。"))
-        return
-    country_codes = sorted({entry.country for entry in entries})
-    selected = st.multiselect(
-        tr("Filter by country", "按国家筛选"), country_codes,
-        format_func=lambda code: tr(market_label(code), market_label(code, True)) if code in MARKETS else code,
-        placeholder=tr("All saved countries", "全部已保存国家"), key="dealer-book-countries",
-    )
-    counted = Counter()
-    table, by_record = [], {}
-    for entry in entries:
-        if selected and entry.country not in selected:
-            continue
-        row = entry.dealer
-        category = "invalid" if row is None else "new" if entry.first_job_id == latest_job_id else "old"
-        counted[category] += 1
-        activity = entry.activity
-        reason = "—"
-        if entry.rejection:
-            reason = (tr("Local operations or sales evidence could not be confirmed", "未能确认本地经营或销售证据")
-                      if entry.rejection.reason == "business_evidence" else tr(*CANDIDATE_REASONS[entry.rejection.reason]))
-        record_id = str(entry.record_id)
-        if row:
-            by_record[record_id] = entry
-        table.append({
-            "name": entry.label, "email": (row.email or "—") if row else "—",
-            "email_status": tr(*EMAIL_STATUSES[row.email_status]) if row else "—",
-            "activity": f"{activity.published_on} · {activity.quote}" if activity else "—",
-            "country": entry.country, "link": entry.url, "group": labels[category], "reason": reason,
-            "checked": (row.collected_at if row else entry.rejection.observed_at).date().isoformat(),
-            "record_id": record_id, "_kind": category,
-        })
 
-    st.caption(" · ".join(f"{labels[kind]} {counted[kind]}" for kind in labels))
-    if not table:
-        return
+
+def register_filter(label, options, key, tr, format_func=str):
+    return st.multiselect(label, options, format_func=format_func, placeholder=tr("All", "全部"), key=key)
+
+
+def register_table(rows, labels, columns, key, tr):
+    counts = Counter(row["_kind"] for row in rows)
+    st.caption(" · ".join(f"{label} {counts[kind]}" for kind, label in labels.items()))
+    if not rows:
+        st.info(tr("No records match these filters.", "没有符合当前筛选条件的记录。"))
+        return []
+    colors = {"new": "#dcfce7", "old": "#dbeafe", "invalid": "#fef3c7"}
     order = {kind: index for index, kind in enumerate(labels)}
-    frame = DataFrame(sorted(table, key=lambda row: (order[row["_kind"]], row["country"], row["name"].casefold())))
-    frame.insert(0, "number", range(1, len(frame) + 1))
+    rows.sort(key=lambda row: (order[row["_kind"]], row["name"].casefold(), row["record_id"]))
+    size = 100
+    page = 1
+    if len(rows) > size:
+        page = st.number_input(tr("Page", "页码"), min_value=1, max_value=(len(rows) + size - 1) // size,
+                               step=1, key=f"{key}-page")
+    start = (page - 1) * size
+    visible = rows[start:start + size]
+    frame = DataFrame(visible)
+    frame.insert(0, "number", range(start + 1, start + len(frame) + 1))
     styling = frame.drop(columns="_kind").style.apply(
         lambda row: [f"background-color: {colors[frame.at[row.name, '_kind']]}; color: #18212f"] * len(row), axis=1,
     )
     st.dataframe(styling, hide_index=True, column_config={
         "number": st.column_config.NumberColumn(tr("No.", "序号"), width="small", format="%d"),
+        "group": st.column_config.TextColumn(tr("Color and meaning", "颜色与含义"), width="medium"),
+        "link": st.column_config.LinkColumn(tr("Link", "链接"), display_text=tr("Open", "打开链接")),
+        "reason": st.column_config.TextColumn(tr("Why it was not included", "未收录原因"), width="large"),
+        "record_id": st.column_config.TextColumn(tr("Permanent record ID", "固定记录 ID"), width="medium"),
+        **columns,
+    })
+    return visible
+
+
+def candidate_note(item, tr):
+    outcome = tr(*CANDIDATE_OUTCOMES[item.outcome])
+    if item.reason == "business_evidence" and item.outcome == "excluded":
+        return tr("Local operations or sales evidence could not be confirmed", "未能确认本地经营或销售证据")
+    detail = tr(*CANDIDATE_REASONS.get(item.reason, ("", "")))
+    return f"{outcome} · {detail}" if detail else outcome
+
+
+def display_dealer_book(roots, tr):
+    entries, latest_job_id = dealer_book(roots)
+    labels = register_labels(tr)
+    st.subheader(tr("Dealer records", "累计经销商记录"))
+    st.caption(tr(
+        "Filter by country, business type, industry or status. Yellow rows show why they were not included.",
+        "可按国家、企业类型、行业和状态筛选。黄色行会写明未收录原因。",
+    ))
+    if not entries:
+        st.info(tr("No live dealer records are available in this session.", "当前会话暂无实查经销商记录。"))
+        return
+    country_codes = sorted({entry.country for entry in entries})
+    business_types = sorted({entry.dealer.business_type if entry.dealer else "unknown" for entry in entries})
+    industries = sorted({industry for entry in entries for industry in entry.industries}, key=str.casefold)
+    country, kind, industry, status = st.columns(4)
+    with country:
+        selected = register_filter(tr("Country", "国家"), country_codes, "dealer-book-countries", tr,
+                                   lambda code: tr(market_label(code), market_label(code, True)) if code in MARKETS else code)
+    type_name = lambda code: tr(*BUSINESS_TYPES.get(code, ("Unconfirmed", "未确认类型")))
+    with kind:
+        selected_types = register_filter(tr("Business type", "企业类型"), business_types, "dealer-book-types", tr, type_name)
+    with industry:
+        selected_industries = register_filter(tr("Industry", "行业"), industries, "dealer-book-industries", tr)
+    with status:
+        selected_statuses = register_filter(tr("Status", "状态"), tuple(labels), "dealer-book-status", tr, labels.__getitem__)
+    table, by_record = [], {}
+    for entry in entries:
+        row = entry.dealer
+        business_type = row.business_type if row else "unknown"
+        category = "invalid" if row is None else "new" if entry.first_job_id == latest_job_id else "old"
+        if ((selected and entry.country not in selected) or (selected_types and business_type not in selected_types)
+                or (selected_industries and not entry.industries.intersection(selected_industries))
+                or (selected_statuses and category not in selected_statuses)):
+            continue
+        activity = entry.activity
+        record_id = str(entry.record_id)
+        if row:
+            by_record[record_id] = entry
+        table.append({
+            "name": entry.label, "group": labels[category], "email": (row.email or "—") if row else "—",
+            "email_status": tr(*EMAIL_STATUSES[row.email_status]) if row else "—",
+            "activity": f"{activity.published_on} · {activity.quote}" if activity else "—",
+            "country": entry.country, "type": type_name(business_type), "industry": ", ".join(sorted(entry.industries)),
+            "link": entry.url, "reason": candidate_note(entry.rejection, tr) if entry.rejection else "—",
+            "checked": (row.collected_at if row else entry.rejection.observed_at).date().isoformat(),
+            "record_id": record_id, "_kind": category,
+        })
+
+    visible = register_table(table, labels, {
         "name": st.column_config.TextColumn(tr("Company", "公司名"), width="medium"),
         "email": st.column_config.TextColumn(tr("Business email", "商务邮箱"), width="medium"),
         "email_status": tr("Email status", "邮箱状态"),
         "activity": st.column_config.TextColumn(tr("Business updates", "运营动态"), width="large"),
         "country": tr("Country", "国家"),
-        "link": st.column_config.LinkColumn(tr("Website or candidate domain", "官网或候选域名"), display_text=tr("Open", "打开链接")),
-        "group": tr("Result status", "检索状态"),
-        "reason": st.column_config.TextColumn(tr("Why excluded", "未通过原因"), width="large"),
+        "type": tr("Business type", "企业类型"), "industry": tr("Industry", "行业"),
         "checked": tr("Last checked", "最近核验日期"),
-        "record_id": st.column_config.TextColumn(tr("Permanent record ID", "固定记录 ID"), width="medium"),
-    })
+    }, "dealer-book", tr)
+    by_record = {row["record_id"]: by_record[row["record_id"]] for row in visible if row["record_id"] in by_record}
     if not by_record:
         return
     key = st.selectbox(
@@ -319,6 +362,60 @@ def display_dealer_results(rows, directory, manifest, tr):
         "contact_url": st.column_config.LinkColumn(tr("Contact page", "联系页"), display_text=tr("Open", "打开")),
         "activity_url": st.column_config.LinkColumn(tr("Update source", "动态来源"), display_text=tr("Open", "打开")),
     })
+
+
+def display_content_book(roots, tr):
+    entries, latest_job_id = content_book(roots)
+    labels = register_labels(tr)
+    st.subheader(tr("Content records", "累计内容记录"))
+    st.caption(tr("Filter by the source platform, content type, topic or status. YouTube results are shown from this tab's recent searches.",
+                  "可按平台、内容类型、主题和状态筛选。YouTube 显示此标签页的近期检索记录。"))
+    cutoff = utcnow().date() - timedelta(days=30)
+    rows = []
+    type_labels = {**CONTENT_TYPES, "video": ("Video", "视频"),
+                   "short_video_candidate": ("Possible short video", "疑似短视频"),
+                   "unknown": ("Unconfirmed", "未确认类型")}
+    for entry in entries:
+        item = entry.content
+        platform = item.platform if item else content_platform(entry.url)
+        stamp = item.collected_at if item else entry.candidate.observed_at
+        if platform == "youtube" and stamp.date() <= cutoff:
+            continue
+        kind = item.content_type if item else "unknown"
+        category = "invalid" if item is None else "new" if entry.first_job_id == latest_job_id else "old"
+        rows.append({
+            "name": entry.label, "group": labels[category], "platform": platform, "type": kind,
+            "topic": sorted(entry.topics, key=str.casefold), "creator": (item.creator or "—") if item else "—",
+            "link": entry.url, "reason": candidate_note(entry.candidate, tr) if entry.candidate else "—",
+            "checked": stamp.date().isoformat(), "record_id": str(entry.record_id), "_kind": category,
+        })
+    if not rows:
+        st.info(tr("No saved live content records are available.", "暂无已保存的实查内容记录。"))
+        return
+    platform_filter, type_filter, topic_filter, status_filter = st.columns(4)
+    with platform_filter:
+        platforms = register_filter(tr("Platform", "平台"), sorted({row["platform"] for row in rows}),
+                                    "content-book-platforms", tr, lambda key: tr(*PLATFORMS[key]))
+    with type_filter:
+        types = register_filter(tr("Content type", "内容类型"), sorted({row["type"] for row in rows}),
+                                "content-book-types", tr, lambda key: tr(*type_labels[key]))
+    with topic_filter:
+        topics = register_filter(tr("Topic", "主题"), sorted({topic for row in rows for topic in row["topic"]}, key=str.casefold),
+                                 "content-book-topics", tr)
+    with status_filter:
+        statuses = register_filter(tr("Status", "状态"), tuple(labels), "content-book-status", tr, labels.__getitem__)
+    visible = []
+    for row in rows:
+        if ((platforms and row["platform"] not in platforms) or (types and row["type"] not in types)
+                or (topics and not set(row["topic"]).intersection(topics)) or (statuses and row["_kind"] not in statuses)):
+            continue
+        visible.append({**row, "platform": tr(*PLATFORMS[row["platform"]]), "type": tr(*type_labels[row["type"]]),
+                        "topic": ", ".join(row["topic"])})
+    register_table(visible, labels, {
+        "name": st.column_config.TextColumn(tr("Title", "标题"), width="large"),
+        "platform": tr("Platform", "平台"), "type": tr("Content type", "内容类型"),
+        "topic": tr("Topic", "主题"), "creator": tr("Creator", "发布者"), "checked": tr("Last seen", "最近发现日期"),
+    }, "content-book", tr)
 
 
 def display_result(directory, manifest, stats, tr):
@@ -680,6 +777,7 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
     trace_key = f"trace-{section}"
     request_key = f"request-{section}"
     retry_key = f"retry-with-history-{section}"
+    archive_notice_key = f"archive-notice-{section}"
     if st.session_state.pop(retry_key, False) and (prior := st.session_state.get(request_key)):
         submitted = ({**prior, "only_new": False}, False)
     result_area = st.container()
@@ -700,6 +798,7 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
 
     with result_area:
         if submitted:
+            st.session_state.pop(archive_notice_key, None)
             data, mock = submitted
             try:
                 if archive:
@@ -714,17 +813,23 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
                 st.session_state[request_key] = data
                 if archive and st.session_state[storage_key]._manifest:
                     try:
-                        archive.publish()
-                        st.caption(tr("Saved to the private dealer archive.", "本轮结果已保存到私有经销商档案。"))
-                    except ArchiveError:
-                        st.warning(tr("Archive save failed. Download the results or retry from the sidebar.",
-                                      "本轮暂未保存到云档案。可以先下载结果，或从侧栏重试同步。"))
+                        if section == "business" or import_local_research(output_dir, archive.output_dir):
+                            archive.publish()
+                            st.session_state[archive_notice_key] = "saved"
+                    except (ArchiveError, OSError):
+                        st.session_state[archive_notice_key] = "failed"
             except ValidationError:
                 st.session_state.pop(storage_key, None)
                 st.session_state.pop(trace_key, None)
                 st.error(tr("Check the country code, topic and other parameters.", "请检查国家代码、主题和其他参数。"))
         result = st.session_state.get(storage_key)
         if result is not None and (not live_only or not result.is_mock):
+            notice = st.session_state.get(archive_notice_key)
+            if notice == "saved":
+                st.caption(tr("Saved to the private research archive.", "本轮可长期保存的结果已写入私有档案。"))
+            elif notice == "failed":
+                st.warning(tr("Archive save failed. Download the results or retry from the sidebar.",
+                              "本轮暂未保存到云档案。可以先下载结果，或从侧栏重试同步。"))
             if not submitted and (events := st.session_state.get(trace_key)):
                 with st.expander(tr("Candidates from the last search", "上次检索的候选过程")):
                     show_candidate_table(events, tr, result)
@@ -741,28 +846,40 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
                 for error in result.errors:
                     st.error(tr(error.message, ERRORS.get(error.code, error.message)))
     render_timeline(result._trace if result and (not live_only or not result.is_mock) else [])
+    return bool(submitted and result and result.output_dir and result._manifest and not result.is_mock)
 
 
-def main():
-    st.set_page_config(page_title="X2 Research Engine", layout="wide")
-    chinese = st.sidebar.radio("语言 / Language", ("简体中文", "English"), key="ui-language") == "简体中文"
+@st.fragment
+def research_register(manager, tr, output_dir, archive):
+    st.divider()
+    st.header(tr("Cumulative research records", "累计检索记录"))
 
-    def tr(en, zh):
-        return zh if chinese else en
+    def save_record_type():
+        st.query_params["records"] = st.session_state["register-record-type"]
 
-    st.title("X2 Research Engine")
-    manager = ConfigManager()
-    live_only = os.environ.get("X2_STREAMLIT_LIVE_ONLY") == "1"
-    output_dir = None
-    archive = None
-    if live_only:
-        if "live-output-session" not in st.session_state:
-            st.session_state["live-output-session"] = uuid4().hex
-        output_dir = manager.settings().output_dir / "sessions" / st.session_state["live-output-session"]
-        archive = select_archive(output_dir, tr)
-    default_section = "dealer_book" if st.query_params.get("view") == "dealer-book" else "business"
+    record_types = {"business": tr("Dealers", "经销商"), "content": tr("Content", "内容")}
+    default_type = 1 if st.query_params.get("records") == "content" else 0
+    record_type = st.radio(tr("Record type", "记录类别"), tuple(record_types), index=default_type,
+                           horizontal=True, key="register-record-type", format_func=record_types.__getitem__,
+                           on_change=save_record_type)
+    try:
+        roots = (output_dir or manager.settings().output_dir,)
+    except ValueError:
+        st.info(tr("Set a valid output directory in API Configuration to view saved records.",
+                   "请在「API 密钥配置」核对输出目录，才能查看累计记录。"))
+        return
+    if archive:
+        roots = (output_dir / "private-content", *roots, archive.output_dir)
+    elif output_dir and os.environ.get("X2_DEALER_ARCHIVE_REPO"):
+        st.caption(tr("Open the private archive from the sidebar to see its saved history.",
+                      "在侧栏打开私有检索档案，即可查看已保存的历史。"))
+    (display_dealer_book if record_type == "business" else display_content_book)(roots, tr)
+
+
+@st.fragment
+def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
     section = st.radio(tr("Section", "功能"), tuple(SECTIONS), format_func=lambda key: tr(*SECTIONS[key]),
-                       index=tuple(SECTIONS).index(default_section), horizontal=True, key="section")
+                       horizontal=True, key="section")
     if section == "config":
         configuration(manager, tr)
     elif section == "check":
@@ -771,16 +888,11 @@ def main():
                       "在「API 密钥配置」里可以测试真实连接。"))
     elif section == "integrations":
         integrations(manager, tr, output_dir)
-    elif section == "dealer_book":
-        roots = (output_dir or manager.settings().output_dir,)
-        if archive:
-            roots = (archive.output_dir, *roots)
-        display_dealer_book(roots, tr)
     elif section == "results":
         records = manifests(output_dir or manager.settings().output_dir)
         if archive:
-            by_job = {manifest.job_id: (directory, manifest) for directory, manifest in records}
-            for directory, manifest in manifests(archive.output_dir):
+            by_job = {manifest.job_id: (directory, manifest) for directory, manifest in manifests(archive.output_dir)}
+            for directory, manifest in records + manifests(output_dir / "private-content"):
                 by_job[manifest.job_id] = (directory, manifest)
             records = list(by_job.values())
             records.sort(key=result_timestamp, reverse=True)
@@ -798,8 +910,33 @@ def main():
         show_workflow(manifest.task_type, tr, mock=manifest.is_mock)
         show_timeline(read_trace(directory, manifest), tr, lambda message: localized_progress(message, chinese))
     else:
-        if section == "business":
-            st.link_button(tr("Open dealer register in a new tab", "在新标签页打开累计表"), "?view=dealer-book")
-        selected_archive = archive if section == "business" else None
-        run_form(section, manager, tr, chinese, live_only=live_only,
-                 output_dir=selected_archive.output_dir if selected_archive else output_dir, archive=selected_archive)
+        selected_output = output_dir
+        if archive:
+            selected_output = archive.output_dir if section == "business" else output_dir / "private-content"
+        if run_form(section, manager, tr, chinese, live_only=live_only, output_dir=selected_output, archive=archive):
+            st.rerun()
+
+
+def main():
+    st.set_page_config(page_title="X2 Research Engine", layout="wide")
+    chinese = st.sidebar.radio("语言 / Language", ("简体中文", "English"), key="ui-language") == "简体中文"
+
+    def tr(en, zh):
+        return zh if chinese else en
+
+    st.title("X2 Research Engine")
+    manager = ConfigManager()
+    live_only = os.environ.get("X2_STREAMLIT_LIVE_ONLY") == "1"
+    output_dir = None
+    archive = None
+    if live_only:
+        if "live-output-session" not in st.session_state:
+            st.session_state["live-output-session"] = uuid4().hex
+        browser = st.session_state.get("archive-browser", {}).get("access") or {}
+        session = browser.get("session")
+        if not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{32}", session):
+            session = st.session_state["live-output-session"]
+        output_dir = manager.settings().output_dir / "sessions" / session
+        archive = select_archive(output_dir, tr)
+    research_workspace(manager, tr, chinese, live_only, output_dir, archive)
+    research_register(manager, tr, output_dir, archive)

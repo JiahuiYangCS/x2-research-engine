@@ -51,6 +51,12 @@ def export(root: Path, request, result):
             "items": [item.model_dump(mode="json") for item in result._dealer_observations],
         })
         names.append("dealer_candidates.json")
+    if result._content_observations:
+        write_json(directory / "content_candidates.json", {
+            "job_id": str(result.job_id),
+            "items": [item.model_dump(mode="json") for item in result._content_observations],
+        })
+        names.append("content_candidates.json")
     if result._trace:
         write_json(directory / "research_trace.json", {
             "job_id": str(result.job_id),
