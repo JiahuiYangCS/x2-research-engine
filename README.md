@@ -72,6 +72,23 @@ x2-research doctor --json
 
 云端结果和持续检索历史写在运行实例的输出目录。请下载需要留存的结果。如果需要实例重建后接续检索历史，应为云端配置持久化存储。[部署说明](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [云端密钥设置](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
 
+## Plan B · 搜索、视频与邮箱服务
+
+下表是第二阶段的评估清单。当前 Demo 的服务和配置字段按上文使用。候选服务尚未做带密钥的联调。
+
+| 当前环节 | 优先比较的备选 | 怎样用在 X2 |
+| --- | --- | --- |
+| Tavily 搜索与提取 | Exa Search + Contents；Brave Search API + Trafilatura；Firecrawl | 用 Exa 先对比网页召回和正文提取。Brave 可按语言、市场和时间筛选，Trafilatura 在本地从 HTML 提取正文。Firecrawl 可作为搜索和抓取一体的备选。[Exa Search](https://exa.ai/docs/reference/search) · [Exa Contents](https://exa.ai/docs/reference/get-contents) · [Brave](https://api-dashboard.search.brave.com/documentation/services/web-search) · [Trafilatura](https://trafilatura.readthedocs.io/en/latest/) · [Firecrawl](https://www.firecrawl.dev/search) |
+| YouTube 搜索、热度与相似选题 | vidIQ 官方 MCP；人工参考 Viewstats、Google Trends 和 TikTok Creative Center | 用 vidIQ 找热门、超常表现和相似视频，再用原视频链接回查 YouTube Data API 的发布时间和播放量。分析时把工具自身的评分和平台原始统计分开。Google Trends 可查看搜索兴趣；TikTok Creative Center 可按区域找趋势素材。[vidIQ MCP](https://github.com/vid-io/vidiq-mcp) · [Viewstats](https://viewstats.zendesk.com/hc/en-us/articles/22966325342107-What-is-Viewstats) · [Google Trends](https://developers.google.com/search/docs/monitor-debug/trends-start) · [TikTok Creative Center](https://ads.tiktok.com/resources/help/article/how-to-use-trends) |
+| Gemini 文本与视频理解 | OpenAI Structured Outputs 可备选文本提取；视频先保留 Gemini | 文本可沿用现有字段做对比。Gemini 支持公开 YouTube URL 作为视频输入。OpenAI 视频接口需要上传文件或提供可读取的视频文件，只对具备处理权限的素材做评估。视频读取失败时，可回到现有的仅元数据结果。[Gemini 视频](https://ai.google.dev/gemini-api/docs/video-understanding) · [OpenAI 结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs) · [OpenAI 视频](https://developers.openai.com/api/docs/guides/tools-video-understanding) |
+| Hunter 邮箱搜索与验证 | Snov.io；或沿用官网公开联系信息 | Snov.io 可做域名搜索和邮箱验证。继续优先收录有来源的公开通用商务邮箱，只有得到确认才标为已验证。[Snov.io API](https://snov.io/api) |
+
+“Websites / Websits”可能指 **Exa Websets**。它是 Exa 的名单产品，支持按条件筛选、补充字段和监控新增匹配。适合定期发现经销商。导入结果时仍应核验官网证据，并按已有历史去重。“VID LQ”可能指 **vidIQ**，官方 MCP 同时覆盖趋势、超常表现、相似视频和选题。“VIRO”尚未确认；目前找到的 **ViroTok** 有 TikTok 趋势页面，公开资料里暂未确认可用于自动研究的 API，先作为人工参考。[Exa Websets](https://exa.ai/products/websets) · [vidIQ MCP](https://support.vidiq.com/en/articles/15082430-vidiq-mcp) · [ViroTok 趋势](https://virotok.com/trends/)
+
+1. 先让 Tavily 和 Exa 在相同任务预算下分别跑日本、美国的经销商样本，使用本地语言和英文查询。至少跑两轮，比较新增且有官网证据的唯一域名数、正文提取成功率和每条合格结果成本。现有导出与去重规则继续用于评分。
+2. 用同一组主题比较 YouTube 的近期及热门召回和 vidIQ 的趋势及相似视频建议。记录有原始链接、可核验且能转成原创选题的结果比例，再决定是否将 vidIQ 作为上游输入接入。
+3. 根据前两步的实测决定是否增加供应商配置。先用模拟接口验证配额不足、请求超时、空结果和跨供应商去重，再用单独的测试密钥做小规模联调。
+
 ## 开发
 
 ```sh
