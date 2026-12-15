@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal, TypeAlias
 from uuid import UUID
 
@@ -91,6 +91,13 @@ class Dealer(Model):
     collected_at: datetime
 
 
+class DealerActivity(Model):
+    company_id: UUID
+    published_on: date
+    quote: str = Field(min_length=1, max_length=180)
+    source_url: URL
+
+
 class Content(Model):
     content_id: UUID
     platform: Literal["youtube", "web"]
@@ -148,6 +155,7 @@ class ResearchResult(Model):
     _output_dir: str | None = PrivateAttr(default=None)
     _manifest: Manifest | None = PrivateAttr(default=None)
     _briefs: list[Blueprint] = PrivateAttr(default_factory=list)
+    _dealer_activity: list[DealerActivity] = PrivateAttr(default_factory=list)
 
     @property
     def output_dir(self) -> str | None:

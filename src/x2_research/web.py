@@ -1,6 +1,7 @@
 """Optional Streamlit interface. The core package remains independent."""
 import json
 import os
+from collections import Counter
 from pathlib import Path
 from subprocess import SubprocessError
 from time import monotonic
@@ -11,10 +12,11 @@ from pydantic import ValidationError
 
 from .config import KEY_NAMES, app_root
 from .config_manager import ConfigManager
+from .core.clean import normalize_url
 from .countries import MARKETS, market_label
 from .engine import run_research
 from .results import artifact, manifests, read_items
-from .schemas import REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerResult, Manifest
+from .schemas import REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest
 
 BUSINESS_TYPES = {
     "all": ("All types", "所有类型"), "dealer": ("Dealer", "经销商"),
@@ -77,6 +79,105 @@ ERRORS = {
     "rate_limited": "第三方服务已限流或用完额度。",
     "timeout": "第三方服务请求超时。",
 }
+EMAIL_STATUSES = {
+    "verified": ("Verified", "已验证"), "unverified": ("Unverified", "未验证"),
+    "not_found": ("Not found", "未找到"), "unknown": ("Unknown", "未知"),
+    "catch_all": ("Catch-all domain", "域名接受任意邮箱"), "risky": ("Risky", "有风险"),
+    "invalid": ("Invalid", "无效"),
+}
+PROGRESS_PHASES = (
+    (20, ("Checking previous", "Loading offline"), ("Loading search scope", "读取检索范围")),
+    (35, ("Searching", "Tavily search query", "YouTube video IDs"), ("Searching sources", "搜索来源")),
+    (55, ("Tavily retrieving", "Retrieving Tavily", "YouTube videos matching"),
+     ("Retrieving candidate details", "读取候选详情")),
+    (75, ("Checking candidate", "Verifying webpage", "Analyzing video", "Checking YouTube"),
+     ("Checking evidence and relevance", "核验来源与相关性")),
+    (90, ("Writing validated",), ("Writing exports", "整理并保存结果")),
+)
+CANDIDATE_OUTCOMES = {
+    "found": ("Found", "已找到"), "checking": ("Checking", "正在核验"),
+    "kept": ("Kept", "保留"), "excluded": ("Excluded", "已排除"),
+    "unavailable": ("Could not verify", "未能核验"), "pending": ("Not checked", "未核验"),
+}
+CANDIDATE_REASONS = {
+    "search_result": ("Returned by search", "由搜索返回"),
+    "history": ("Matches an earlier result", "与历史结果重复"),
+    "duplicate": ("Same company already found in this run", "本轮已找到同一家公司"),
+    "directory": ("Directory, marketplace, or social platform", "属于目录、平台或社交网站"),
+    "candidate_limit": ("Outside the candidate review budget", "超出本轮候选核验范围"),
+    "result_limit": ("Outside the requested result limit", "超出本轮返回上限"),
+    "page_unavailable": ("No readable source page", "没有可核验的网页正文"),
+    "verification_unavailable": ("Verification service did not return usable evidence", "核验服务未返回可用结果"),
+    "business_evidence": ("Required market and sales evidence", "核对目标市场和销售证据"),
+    "unverified_source": ("Source excerpt could not be verified", "来源原文无法核实"),
+    "business_type": ("Different business type", "不符合所选企业类型"),
+    "video_details": ("YouTube video details", "YouTube 视频详情"),
+    "date_or_type": ("Outside the date or type filters", "日期、发布日期证据或内容类型不符合要求"),
+    "relevance": ("Topic relevance check", "主题相关性核验"),
+    "passed_checks": ("Passed the checks for this run", "通过本轮核验"),
+    "unfinished": ("Review did not finish", "本轮未完成核验"),
+}
+
+
+def display_dealers(rows, directory, manifest, tr):
+    if not rows:
+        return
+    activity_file = manifest.files.get("dealer_activity.json")
+    activities = {}
+    if activity_file:
+        try:
+            entries = read_items(artifact(directory, activity_file))
+            for entry in entries:
+                activity = DealerActivity.model_validate(entry)
+                activities[str(activity.company_id)] = activity
+        except (OSError, ValueError, KeyError):
+            st.warning(tr("Some business updates could not be loaded.", "部分运营动态无法读取。"))
+
+    table = []
+    for row in rows:
+        data = {"name": row["name"]}
+        if not manifest.is_mock:
+            status = row["email_status"]
+            activity = activities.get(row["company_id"])
+            unavailable = tr("No sourced update", "未找到有来源的动态") if activity_file else tr(
+                "Not collected in this run", "此轮未采集")
+            data.update(
+                email=row.get("email") or "—",
+                email_status=tr(*EMAIL_STATUSES.get(status, (status, status))),
+                activity=f"{activity.published_on} · {activity.quote}" if activity else unavailable,
+            )
+        data["country"] = row["country"]
+        table.append(data)
+    st.dataframe(table, hide_index=True, column_config={
+        "name": st.column_config.TextColumn(tr("Company", "公司名"), width="medium"),
+        "email": st.column_config.TextColumn(tr("Business email", "商务邮箱"), width="medium"),
+        "email_status": tr("Email status", "邮箱状态"),
+        "activity": st.column_config.TextColumn(tr("Business updates", "运营动态"), width="large"),
+        "country": tr("Country", "国家"),
+    })
+    if manifest.is_mock:
+        return
+
+    by_company = {row["company_id"]: row for row in rows}
+    company_id = st.selectbox(
+        tr("Company details", "查看公司详情"), tuple(by_company),
+        format_func=lambda key: by_company[key]["name"], key=f"dealer-detail-{manifest.job_id}",
+    )
+    row = by_company[company_id]
+    if row.get("phone"):
+        st.text(tr("Phone · ", "电话 · ") + row["phone"])
+    source_urls = row.get("email_source_urls") or []
+    for label, url in (
+        (tr("Website", "打开官网"), row["website"]),
+        (tr("Contact page", "打开联系页"), row.get("contact_url")),
+        (tr("Email source", "查看邮箱来源"), source_urls[0] if source_urls else None),
+    ):
+        if safe_url := normalize_url(url):
+            st.link_button(label, safe_url)
+    if activity := activities.get(company_id):
+        st.text(f"{activity.published_on} · {activity.quote}")
+        if safe_url := normalize_url(activity.source_url):
+            st.link_button(tr("View update source", "查看运营动态来源"), safe_url)
 
 
 def display_result(directory, manifest, stats, tr):
@@ -108,16 +209,17 @@ def display_result(directory, manifest, stats, tr):
                               "email_source_urls", "thumbnail_url", "email"}
         rows = [{field: value for field, value in row.items() if field not in placeholder_fields}
                 for row in rows]
-    st.dataframe(rows, hide_index=True, column_config={
-        "name": tr("Company", "企业"), "country": tr("Country", "国家"), "title": tr("Title", "标题"),
-        "website": st.column_config.LinkColumn(tr("Website", "官网")),
-        "url": st.column_config.LinkColumn(tr("Link", "链接")),
-        "contact_url": st.column_config.LinkColumn(tr("Contact page", "联系页面")),
-        "email_status": tr("Email status", "邮箱验证状态"), "source_urls": tr("Source links", "来源链接"),
-        "published_at": tr("Publication date", "发布日期"), "views": tr("Views", "播放量"),
-        "analysis_status": tr("Analysis status", "分析状态"),
-    })
-    for name, file in manifest.files.items():
+    if manifest.task_type == "business":
+        display_dealers(rows, directory, manifest, tr)
+    else:
+        st.dataframe(rows, hide_index=True, column_config={
+            "title": tr("Title", "标题"), "url": st.column_config.LinkColumn(tr("Link", "链接")),
+            "source_urls": tr("Source links", "来源链接"),
+            "published_at": tr("Publication date", "发布日期"), "views": tr("Views", "播放量"),
+            "analysis_status": tr("Analysis status", "分析状态"),
+        })
+    downloads = sorted(manifest.files.items(), key=lambda item: item[0] in ("request.json", "manifest.json"))
+    for name, file in downloads:
         st.download_button(
             f"{tr('Download', '下载')} {name}", artifact(directory, file).read_bytes(), file_name=name,
             mime="text/csv" if name.endswith(".csv") else "application/json",
@@ -316,6 +418,66 @@ def show_research_summary(result, elapsed, tr):
         st.warning(f"{PROVIDERS.get(error.provider, error.provider) or tr('Research', '检索')} · {message}")
 
 
+def show_candidate_table(events, tr, result=None):
+    labels = (tr("Candidate", "候选"), tr("Status", "状态"), tr("Reason", "原因"))
+    rows = []
+    counts = Counter()
+    for event in events.values():
+        outcome, reason = event.outcome, event.reason
+        if result is not None and outcome in ("found", "checking"):
+            outcome = "pending"
+            reason = "result_limit" if len(result.items) >= result.stats["requested_count"] else "unfinished"
+        detail = tr(*CANDIDATE_REASONS.get(reason, ("", "")))
+        if outcome == "excluded" and reason in ("business_evidence", "relevance"):
+            detail = (tr("Insufficient evidence for the target market and product sales", "缺少目标市场或销售证据")
+                      if reason == "business_evidence" else tr("Topic match could not be confirmed", "未通过主题相关性筛选"))
+        elif outcome == "unavailable" and reason == "video_details":
+            detail = tr("YouTube did not return video details", "YouTube 未返回视频详情")
+        counts[outcome] += 1
+        rows.append(dict(zip(labels, (event.label, tr(*CANDIDATE_OUTCOMES[outcome]), detail))))
+    if rows:
+        kept, excluded, unavailable = (counts[key] for key in ("kept", "excluded", "unavailable"))
+        st.caption(tr(
+            f"Candidates seen {len(rows)} · Kept {kept} · Excluded {excluded} · Could not verify {unavailable}",
+            f"已看到 {len(rows)} 个候选 · 保留 {kept} · 排除 {excluded} · 未能核验 {unavailable}",
+        ))
+        st.dataframe(rows, hide_index=True, height=min(300, 40 + 34 * len(rows)))
+
+
+def run_with_progress(data, settings, mock, output_dir, tr, chinese):
+    events = {}
+    with st.status(tr("Running research", "正在检索"), expanded=True) as state:
+        started = monotonic()
+        bar = st.progress(0, text=tr("Stage progress · Preparing", "阶段进度 · 准备检索"))
+        show_research_scope(data, settings, mock, tr)
+        candidates_view = st.empty()
+        phase = 0
+
+        def show_step(message):
+            nonlocal phase
+            for value, prefixes, label in PROGRESS_PHASES:
+                if value > phase and message.startswith(prefixes):
+                    phase = value
+                    bar.progress(value, text=f"{tr('Stage progress', '阶段进度')} · {tr(*label)}")
+            if events:
+                with candidates_view.container():
+                    show_candidate_table(events, tr)
+            show_progress(message, chinese)
+
+        result = run_research(data, mock=mock, config=settings.path, output_dir=output_dir,
+                              progress=show_step, candidates=lambda event: events.update({event.key: event}))
+        if events:
+            with candidates_view.container():
+                show_candidate_table(events, tr, result)
+        show_research_summary(result, monotonic() - started, tr)
+        status = tr(*STATUSES[result.status])
+        complete = result.status in ("success", "partial")
+        bar.progress(100 if complete else phase, text=f"{tr('Stage progress', '阶段进度')} · {status}")
+        state.update(label=f"{tr('Research', '检索')} · {status}", expanded=True,
+                     state="complete" if complete else "error")
+    return result, events
+
+
 def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None):
     local = st.get_option("server.address") in LOCAL_ADDRESSES
     try:
@@ -342,24 +504,22 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None)
     modes = ("live",) if live_only else ("mock", "live") if live_available else ("mock",)
     submitted = research_form(section, tr, chinese, modes=modes, live_default=live_default and not live_only)
     storage_key = f"last-{section}"
+    trace_key = f"trace-{section}"
     if submitted:
         data, mock = submitted
         try:
-            with st.status(tr("Running research", "正在检索"), expanded=True) as state:
-                started = monotonic()
-                show_research_scope(data, settings, mock, tr)
-                result = run_research(data, mock=mock, config=manager.path, output_dir=output_dir,
-                                      progress=lambda message: show_progress(message, chinese))
-                show_research_summary(result, monotonic() - started, tr)
-                status = tr(*STATUSES[result.status])
-                state.update(label=f"{tr('Research', '检索')} · {status}", expanded=True,
-                             state="error" if result.status == "failed" else "complete")
-            st.session_state[storage_key] = result
+            st.session_state[storage_key], st.session_state[trace_key] = run_with_progress(
+                data, settings, mock, output_dir, tr, chinese,
+            )
         except ValidationError:
             st.session_state.pop(storage_key, None)
+            st.session_state.pop(trace_key, None)
             st.error(tr("Check the country code, topic and other parameters.", "请检查国家代码、主题和其他参数。"))
     result = st.session_state.get(storage_key)
     if result is not None and (not live_only or not result.is_mock):
+        if not submitted and (events := st.session_state.get(trace_key)):
+            with st.expander(tr("Candidates from the last search", "上次检索的候选过程")):
+                show_candidate_table(events, tr, result)
         if result.output_dir and result._manifest:
             display_result(Path(result.output_dir), result._manifest, result.stats, tr)
         else:

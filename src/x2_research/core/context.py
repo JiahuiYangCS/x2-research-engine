@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from .http import Budget, HTTP, ProviderError
 from .llm import Gemini
 from .search import Tavily
@@ -6,8 +8,16 @@ from ..providers.youtube import YouTube
 from ..schemas import JobError
 
 
+@dataclass(frozen=True)
+class CandidateUpdate:
+    key: str
+    label: str
+    outcome: str
+    reason: str
+
+
 class ResearchContext:
-    def __init__(self, settings, collected_at, progress=None, history=None):
+    def __init__(self, settings, collected_at, progress=None, history=None, candidates=None):
         self.settings = settings
         self.now = collected_at
         self.history = history
@@ -22,6 +32,13 @@ class ResearchContext:
         self.youtube = YouTube(self.http, settings.keys["youtube"], self.stats)
         self.items = []
         self.briefs = []
+        self.dealer_activity = []
+        self.candidates = candidates
+
+    def candidate(self, key, label, outcome, reason=""):
+        if self.candidates is not None:
+            self.candidates(CandidateUpdate(self.settings.redact(key), self.settings.redact(label[:180]),
+                                            outcome, reason))
 
     def close(self):
         self.http.close()

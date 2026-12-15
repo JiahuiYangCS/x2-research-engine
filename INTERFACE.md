@@ -61,6 +61,8 @@ Job 目录包括原始标准化输入 `request.json`、[manifest.json](schemas/m
 
 文件是 [dealers.json](schemas/dealers.schema.json)。`company_id` 是按域名生成的稳定标识，`name/country/website/business_type` 是企业名称、市场、官网、类型。`size_level` 为公开证据评级，`size_evidence` 含 metric、count、quote、source_url，缺失为 null。`email` 为可空的通用商务地址，`email_status` 可为 verified、risky、catch_all、invalid、unknown、unverified、not_found。`email_source_urls` 是邮箱来源，`contact_url/phone` 是可空联系方式，`brands` 为出现在来源里的代理品牌，`source_urls` 为官方证据，`collected_at` 为采集时间。
 
+实查任务有经销商结果时可附 `dealer_activity.json`，其中的 `items` 按 `company_id` 关联经销商。收录近一年内有明确日期、来源和原文的运营动态，分别写入 `published_on`、`source_url` 和 `quote`。未找到证据时该公司没有对应记录。
+
 ```sh
 python examples/read_dealers.py examples/dealers_sample.json
 ```

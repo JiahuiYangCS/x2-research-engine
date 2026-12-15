@@ -7,7 +7,12 @@ BUSINESS = (
     "Reject marketplaces, directories, review sites, and brand lists themselves. Product listings may "
     "support the conclusion. In eligibility_evidence include verbatim quotes supporting local operation and "
     "industry sales, with their supplied source URLs. Return contact_url and phone only if shown. For size evidence use a direct "
-    "verbatim quote including the numeric count (employees/stores/brands) and its supplied source URL."
+    "verbatim quote including the numeric count (employees/stores/brands) and its supplied source URL. "
+    "For a qualified business, optionally include its most recent public business update from the supplied "
+    "pages in activity. Look for an announcement such as a product launch, shop opening, partnership or event. "
+    "Use published_on as YYYY-MM-DD and quote a continuous excerpt of at most 180 characters that itself "
+    "shows the full date and the update. A copyright date or routine product listing is insufficient. "
+    "Leave activity null if the update, date or source is missing."
 )
 VIDEO_RELEVANCE = (
     "Select IDs of videos substantially about the topic from the supplied titles/descriptions only. "

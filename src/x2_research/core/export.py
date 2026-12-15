@@ -39,6 +39,12 @@ def export(root: Path, request, result):
         briefs = BriefResult(**brief_data, items=result._briefs)
         write_json(directory / "briefs.json", briefs.model_dump(mode="json"))
         names.append("briefs.json")
+    elif result.items and not result.is_mock:
+        write_json(directory / "dealer_activity.json", {
+            "job_id": str(result.job_id),
+            "items": [activity.model_dump(mode="json") for activity in result._dealer_activity],
+        })
+        names.append("dealer_activity.json")
     names.append("manifest.json")
     manifest = Manifest(
         job_id=result.job_id, task_type=result.task_type, status=result.status,

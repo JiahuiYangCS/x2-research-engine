@@ -1,19 +1,21 @@
 import json
 import re
 from collections import Counter, defaultdict
-from urllib.parse import urljoin, urlsplit
+from datetime import date, timedelta
+from urllib.parse import unquote, urljoin, urlsplit
 
 from pydantic import BaseModel, Field
 
 from ..core.clean import domain, name_key, normalize_url, stable_id, unique
 from ..core.search import queries
 from ..providers.hunter import EMAIL, ROLES, business_email
-from ..schemas import BusinessType, Dealer, SizeEvidence
+from ..schemas import BusinessType, Dealer, DealerActivity, SizeEvidence
 from ..templates.prompts import BUSINESS
 
 DIRECTORIES = {"facebook.com", "instagram.com", "reddit.com", "youtube.com", "linkedin.com", "yelp.com",
                "ebay.com", "amazon.com", "wikipedia.org", "aliexpress.com"}
 CONTACT = ("contact", "about", "wholesale", "partnership", "support", "お問い合わせ", "kontakt", "contatti")
+UPDATES = re.compile(r"/(?:news|blog|topics?|press|announcements?|events?)(?:[/._-]|$)|お知らせ|新着情報", re.I)
 LINK = re.compile(r"(?:\]\(|href=[\"'])([^\s\"')]+)", re.I)
 
 
@@ -29,6 +31,12 @@ class EligibilityEvidence(BaseModel):
     source_url: str
 
 
+class PublicUpdate(BaseModel):
+    published_on: str
+    quote: str
+    source_url: str
+
+
 class Identity(BaseModel):
     hostname: str
     eligible: bool
@@ -39,6 +47,7 @@ class Identity(BaseModel):
     phone: str | None = None
     brands: list[str] = Field(default_factory=list)
     size_evidence: list[Footprint] = Field(default_factory=list)
+    activity: PublicUpdate | None = None
 
 
 class IdentityBatch(BaseModel):
@@ -49,13 +58,15 @@ def identify_candidates(req, ctx, pages_by_host):
     hosts = [host for host, pages in pages_by_host.items() if pages]
     for offset in range(0, len(hosts), 3):
         batch = hosts[offset:offset + 3]
+        for host in batch:
+            ctx.candidate(host, host, "checking", "business_evidence")
         ctx.progress(f"Checking candidate {offset + 1}-{offset + len(batch)}/{len(hosts)}")
         material = json.dumps({
             "country": req.country, "industry": req.industry, "notes": req.notes,
             "candidates": [{
                 "hostname": host,
                 "pages": [{"url": url, "text": page.text[:5500]}
-                          for url, page in list(pages_by_host[host].items())[:7]],
+                          for url, page in list(pages_by_host[host].items())[:8]],
             } for host in batch],
         }, ensure_ascii=False)
         # The batch has bounded hosts, pages and text per page. Allow the full JSON
@@ -63,6 +74,8 @@ def identify_candidates(req, ctx, pages_by_host):
         response = ctx.call(lambda: ctx.gemini.structured(material, BUSINESS, IdentityBatch,
                                                            input_limit=len(material)))
         if response is None:
+            for host in batch:
+                ctx.candidate(host, host, "unavailable", "verification_unavailable")
             if "gemini" in ctx.budget.blocked:
                 return
             continue
@@ -74,6 +87,8 @@ def identify_candidates(req, ctx, pages_by_host):
         for host in batch:
             if identity := by_host.get(host):
                 yield host, identity
+            else:
+                ctx.candidate(host, host, "unavailable", "verification_unavailable")
 
 
 def chunks(items, size):
@@ -81,9 +96,31 @@ def chunks(items, size):
         yield items[start:start + size]
 
 
-def relevant_links(page):
-    return unique(normalize_url(urljoin(page.url, target)) for target in LINK.findall(page.text)
-                  if any(word in target.lower() for word in CONTACT))
+def site_links(page):
+    return unique(normalize_url(urljoin(page.url, target)) for target in LINK.findall(page.text))
+
+
+def activity_for(company_id, update, pages, today):
+    if update is None:
+        return None
+    source = normalize_url(update.source_url)
+    quote = " ".join(update.quote.split())
+    if source not in pages or not 0 < len(quote) <= 180 or quote not in " ".join(pages[source].text.split()):
+        return None
+    try:
+        published = date.fromisoformat(update.published_on)
+    except ValueError:
+        return None
+    if not today - timedelta(days=365) <= published <= today:
+        return None
+    numeric_date = (rf"(?<!\d){published.year}\s*[-/.年]\s*0?{published.month}"
+                    rf"\s*[-/.月]\s*0?{published.day}(?!\d)")
+    month_names = f"(?:{published:%B}|{published:%b})"
+    written_date = (rf"\b(?:{month_names}\s+0?{published.day},?\s+{published.year}|"
+                    rf"0?{published.day}\s+{month_names}\s+{published.year})\b")
+    if not re.search(f"{numeric_date}|{written_date}", quote, re.I):
+        return None
+    return DealerActivity(company_id=company_id, published_on=published, quote=quote, source_url=source)
 
 
 def evidence_for(identity, pages):
@@ -133,11 +170,19 @@ def workflow(req, ctx):
             query, max(8, req.limit), exclude_domains=excluded if index else ()), [])
         for page in matches:
             host = domain(page.url)
-            if host and not any(host == site or host.endswith("." + site) for site in DIRECTORIES):
-                if not history or not history.repeated(host, history.domains):
-                    hosts[host].append(page.url)
+            if not host:
+                continue
+            if any(host == site or host.endswith("." + site) for site in DIRECTORIES):
+                ctx.candidate(host, host, "excluded", "directory")
+            elif history and history.repeated(host, history.domains):
+                ctx.candidate(host, host, "excluded", "history")
+            else:
+                hosts[host].append(page.url)
+                ctx.candidate(host, host, "found", "search_result")
     # Give domains that surfaced across multiple queries priority.
     candidates = sorted(hosts, key=lambda host: len(hosts[host]), reverse=True)[:req.limit * 3]
+    for host in hosts.keys() - set(candidates):
+        ctx.candidate(host, host, "excluded", "candidate_limit")
     ctx.stats["candidate_domains"] = len(candidates)
     ctx.progress(f"Candidate domains selected for page retrieval: {len(candidates)}")
     if not candidates:
@@ -156,9 +201,11 @@ def workflow(req, ctx):
     further = []
     for host in candidates:
         official = [page for page in pages_by_url.values() if domain(page.url) == host]
-        links = unique(url for page in official for url in relevant_links(page) if domain(url) == host)
-        trial = links[:4] or [urljoin(roots[host], path) for path in ("contact", "about", "wholesale", "partnership")]
-        further.extend(url for url in trial if url not in pages_by_url)
+        links = unique(url for page in official for url in site_links(page) if domain(url) == host)
+        contacts = [url for url in links if any(word in unquote(url).lower() for word in CONTACT)]
+        trial = contacts[:4] or [urljoin(roots[host], path) for path in ("contact", "about", "wholesale", "partnership")]
+        updates = [url for url in links if UPDATES.search(unquote(urlsplit(url).path)) and url not in pages_by_url]
+        further.extend(url for url in trial + updates[:1] if url not in pages_by_url)
     for batch in chunks(unique(further), 20):
         for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
             if not page.failed and domain(page.url) in roots and page.text:
@@ -166,12 +213,16 @@ def workflow(req, ctx):
 
     pages_by_host = {host: {url: page for url, page in pages_by_url.items() if domain(url) == host}
                      for host in candidates}
+    for host, pages in pages_by_host.items():
+        if not pages:
+            ctx.candidate(host, host, "unavailable", "page_unavailable")
     ctx.progress(f"Readable website pages retrieved: {len(pages_by_url)}")
     ctx.progress(f"Domains with readable pages for Gemini: {sum(bool(pages) for pages in pages_by_host.values())}")
     names = set()
     for host, identity in identify_candidates(req, ctx, pages_by_host):
         pages = pages_by_host[host]
         if not identity.eligible or not identity.name or not identity.business_type:
+            ctx.candidate(host, host, "excluded", "business_evidence")
             continue
         grounded = False
         for item in identity.eligibility_evidence:
@@ -181,14 +232,18 @@ def workflow(req, ctx):
                 grounded = True
                 break
         if not grounded:
+            ctx.candidate(host, identity.name, "excluded", "unverified_source")
             continue
         if req.business_type != "all" and identity.business_type != req.business_type:
+            ctx.candidate(host, identity.name, "excluded", "business_type")
             continue
         name = identity.name.strip()
         normalized_name = name_key(name)
         if not normalized_name or normalized_name in names:
+            ctx.candidate(host, identity.name, "excluded", "duplicate")
             continue
         if history and history.repeated(normalized_name, history.companies):
+            ctx.candidate(host, identity.name, "excluded", "history")
             continue
         names.add(normalized_name)
         email, email_sources, email_status = None, [], "not_found"
@@ -219,12 +274,16 @@ def workflow(req, ctx):
         evidence = evidence_for(identity, pages)
         brands = unique(brand for brand in identity.brands if brand and
                         any(brand.casefold() in page.text.casefold() for page in pages.values()))
+        company_id = stable_id(host)
         ctx.items.append(Dealer(
-            company_id=stable_id(host), name=name, country=req.country, website=roots[host],
+            company_id=company_id, name=name, country=req.country, website=roots[host],
             business_type=identity.business_type, size_level=size_level(evidence), size_evidence=evidence or None,
             email=email, email_status=email_status, email_source_urls=email_sources, contact_url=contact,
             phone=phone, brands=brands, source_urls=list(pages), collected_at=ctx.now,
         ))
+        if activity := activity_for(company_id, identity.activity, pages, ctx.now.date()):
+            ctx.dealer_activity.append(activity)
+        ctx.candidate(host, name, "kept", "passed_checks")
         if len(ctx.items) >= req.limit:
             break
     ctx.items[:] = comparable_sort(ctx.items)

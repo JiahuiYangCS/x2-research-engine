@@ -13,17 +13,18 @@ from .schemas import REQUEST, BusinessRequest, ContentRequest, ContentResult, De
 from .workflows import business, content, mock as demo
 
 
-def run_research(request, *, output_dir=None, mock=False, config=None, progress=None):
+def run_research(request, *, output_dir=None, mock=False, config=None, progress=None, candidates=None):
     """Validate a request, run one bounded job and export its records."""
     request = REQUEST.validate_python(request)
     notify = progress or (lambda message: None)
     with ExitStack() as stack:
-        return _execute(request, output_dir, mock, config, notify, stack)
+        return _execute(request, output_dir, mock, config, notify, stack, candidates)
 
 
-def _execute(req, output_dir, mock, config, notify, stack):
+def _execute(req, output_dir, mock, config, notify, stack, candidates):
     stamp = utcnow()
-    notes, items, briefs, stats = [], [], [], {"requested_count": req.limit}
+    notes, items, briefs, dealer_activity = [], [], [], []
+    stats = {"requested_count": req.limit}
     status, settings, history = None, None, None
     try:
         settings = Settings.load(config, output_dir)
@@ -37,8 +38,8 @@ def _execute(req, output_dir, mock, config, notify, stack):
         if mock:
             items, briefs = demo.run(req, stamp, notify, history)
         else:
-            ctx = ResearchContext(settings, stamp, notify, history)
-            items, briefs, notes = ctx.items, ctx.briefs, ctx.errors
+            ctx = ResearchContext(settings, stamp, notify, history, candidates)
+            items, briefs, notes, dealer_activity = ctx.items, ctx.briefs, ctx.errors, ctx.dealer_activity
             try:
                 (business.workflow if req.task_type == "business" else content.workflow)(req, ctx)
             finally:
@@ -88,6 +89,7 @@ def _execute(req, output_dir, mock, config, notify, stack):
         items=[clean_model(item) for item in items], errors=notes, stats=stats,
     )
     result._briefs = [clean_model(brief) for brief in briefs]
+    result._dealer_activity = [clean_model(activity) for activity in dealer_activity]
     if settings:
         try:
             notify("Writing validated output files")

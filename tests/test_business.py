@@ -1,4 +1,6 @@
 import json
+from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -7,6 +9,7 @@ import respx
 from x2_research import research_business
 from x2_research.core.llm import Gemini
 from x2_research.providers.hunter import verifier_status
+from x2_research.schemas import utcnow
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
@@ -23,12 +26,16 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
     for name in ("TAVILY_API_KEY", "GEMINI_API_KEY", "HUNTER_API_KEY"):
         monkeypatch.setenv(name, f"fictional-{name}-fixture")
     hosts = ["a.example", "b.example", "c.example"]
+    update_date = (utcnow().date() - timedelta(days=2)).isoformat()
+    update_quote = f"{update_date} · New FPV showroom opened."
     respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={
         "results": [{"url": f"https://{host}/?utm_source=fixture"} for host in hosts]}))
 
     def extract(request):
         return httpx.Response(200, json={"results": [
             {"url": url, "raw_content": "FPV dealer in Japan, 4 stores. ExampleBrand. " +
+             (update_quote if url == "https://a.example/news" else "") +
+             (" [Updates](/news)" if url == "https://a.example/" else "") +
              ("Sales at sales@a.example, owner@a.example" if "a.example" in url else "")}
             for url in json.loads(request.content)["urls"]]})
     respx.post("https://api.tavily.com/extract").mock(side_effect=extract)
@@ -45,6 +52,7 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
             "eligibility_evidence": [{"quote": "FPV dealer in Japan", "source_url": material["pages"][0]["url"]}],
             "size_evidence": [{"metric": "stores", "count": 4, "quote": "4 stores.",
                                "source_url": material["pages"][0]["url"]}],
+            "activity": {"published_on": update_date, "quote": update_quote, "source_url": "https://a.example/news"},
         } for material in candidates])
     monkeypatch.setattr(Gemini, "structured", identify)
     search = respx.get("https://api.hunter.io/v2/domain-search").mock(return_value=httpx.Response(
@@ -52,14 +60,25 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
                                       "sources": [{"uri": "https://c.example/contact"}]}]}}))
     verify = respx.get("https://api.hunter.io/v2/email-verifier").mock(return_value=httpx.Response(
         200, json={"data": {"status": "valid", "accept_all": True}}))
-    result = research_business({"country": "JP", "limit": 3})
+    updates = {}
+    result = research_business({"country": "JP", "limit": 3}, candidates=lambda event: updates.update({event.key: event}))
     assert result.status == "partial" and not result.is_mock
     assert len(result.items) == 2
     assert batches == [hosts]
+    assert {host: (event.outcome, event.reason) for host, event in updates.items()} == {
+        "a.example": ("kept", "passed_checks"), "b.example": ("excluded", "duplicate"),
+        "c.example": ("kept", "passed_checks"),
+    }
     assert search.call_count == 1 and verify.call_count == 2
     assert {r.email for r in result.items} == {"sales@a.example", "info@c.example"}
     assert all(row.email_status == "catch_all" and row.size_level == "medium" for row in result.items)
     assert all(row.brands == ["ExampleBrand"] for row in result.items)
+    activity = json.loads((Path(result.output_dir) / "dealer_activity.json").read_text(encoding="utf-8"))
+    company = next(row for row in result.items if row.website == "https://a.example/")
+    assert activity["items"] == [{
+        "company_id": str(company.company_id), "published_on": update_date, "quote": update_quote,
+        "source_url": "https://a.example/news",
+    }]
 
 
 @respx.mock

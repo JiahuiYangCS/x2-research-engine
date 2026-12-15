@@ -56,13 +56,30 @@ def youtube_items(req, ctx, cutoff):
     for order, page_count in searches:
         pages = ctx.youtube.search(req.topic, cutoff, max(10, req.limit * 2), order=order, pages=page_count)
         while (ids := ctx.call(lambda: next(pages, None))) is not None:
-            ctx.progress(f"YouTube video IDs returned in this batch: {len(ids)}")
             new_ids = [code for code in ids if code not in seen]
             seen.update(new_ids)
-            new_ids = [code for code in new_ids if not history or not history.repeated(video_url(code), history.urls)]
-            videos = ctx.call(lambda: ctx.youtube.videos(new_ids, req.topic, ctx.now), [])
-            eligible = [row for row in videos if row.published_at and cutoff <= row.published_at <= ctx.now
-                        and matches(req, row.content_type)]
+            requested = []
+            for code in new_ids:
+                url = video_url(code)
+                if history and history.repeated(url, history.urls):
+                    ctx.candidate(url, f"YouTube · {code}", "excluded", "history")
+                else:
+                    requested.append(code)
+                    ctx.candidate(url, f"YouTube · {code}", "found", "video_details")
+            ctx.progress(f"YouTube video IDs returned in this batch: {len(ids)}")
+            videos = ctx.call(lambda: ctx.youtube.videos(requested, req.topic, ctx.now), [])
+            returned_urls = {row.url for row in videos}
+            for code in requested:
+                url = video_url(code)
+                if url not in returned_urls:
+                    ctx.candidate(url, f"YouTube · {code}", "unavailable", "video_details")
+            eligible = []
+            for row in videos:
+                if row.published_at and cutoff <= row.published_at <= ctx.now and matches(req, row.content_type):
+                    eligible.append(row)
+                    ctx.candidate(row.url, row.title, "checking", "relevance")
+                else:
+                    ctx.candidate(row.url, row.title, "excluded", "date_or_type")
             ctx.progress(f"YouTube videos matching date and type in this batch: {len(eligible)}")
             if not eligible:
                 continue
@@ -73,13 +90,18 @@ def youtube_items(req, ctx, cutoff):
                 json.dumps(data, ensure_ascii=False), VIDEO_RELEVANCE, Relevance)) if has_model else None
             if relevant is not None:
                 accepted = set(relevant.relevant_ids)
-                items.extend(row for row in eligible if str(row.content_id) in accepted)
+                selected = [row for row in eligible if str(row.content_id) in accepted]
             else:
                 # Conservative fallback for a missing or unavailable model.
                 ctx.progress("Checking YouTube titles and descriptions with keywords")
                 words = [word for word in re.findall(r"\w+", req.topic.casefold()) if len(word) >= 2]
-                items.extend(row for row in eligible if words and all(
-                    word in f"{row.title} {row.description or ''}".casefold() for word in words))
+                selected = [row for row in eligible if words and all(
+                    word in f"{row.title} {row.description or ''}".casefold() for word in words)]
+            selected_urls = {row.url for row in selected}
+            for row in eligible:
+                if row.url not in selected_urls:
+                    ctx.candidate(row.url, row.title, "excluded", "relevance")
+            items.extend(selected)
     return sorted(items, key=lambda row: (row.views is not None, row.views or 0, row.published_at), reverse=True)
 
 
@@ -111,32 +133,49 @@ def web_items(req, ctx, cutoff):
             if domain(page.url) not in ("youtube.com", "youtu.be", "m.youtube.com"):
                 if not ctx.history or not ctx.history.repeated(page.url, ctx.history.urls):
                     sources.setdefault(page.url, page)
+                    ctx.candidate(page.url, page.title or domain(page.url), "found", "search_result")
+                else:
+                    ctx.candidate(page.url, page.title or domain(page.url), "excluded", "history")
     results = []
     candidates = list(sources)[:req.limit * 3]
+    for url in sources.keys() - set(candidates):
+        ctx.candidate(url, sources[url].title or domain(url), "excluded", "candidate_limit")
     ctx.progress(f"Web pages selected for retrieval with Tavily: {len(candidates)}")
     checked = 0
     for start in range(0, len(candidates), 15):
         batch = candidates[start:start + 15]
         ctx.progress(f"Retrieving Tavily web pages: {start + 1}-{start + len(batch)}/{len(candidates)}")
-        for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
+        extracted = ctx.call(lambda: ctx.tavily.extract_page(batch), [])
+        available = {page.url for page in extracted if not page.failed and page.text}
+        for url in set(batch) - available:
+            ctx.candidate(url, sources[url].title or domain(url), "unavailable", "page_unavailable")
+        for page in extracted:
             if page.failed or page.url not in sources or not page.text:
                 continue
             checked += 1
+            label = sources[page.url].title or page.title or domain(page.url)
+            ctx.candidate(page.url, label, "checking", "relevance")
             ctx.progress(f"Verifying webpage relevance and date with Gemini, readable page: {checked}")
             data = json.dumps({"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
                                "body": page.text, "url": page.url}, ensure_ascii=False)
             info = ctx.call(lambda: ctx.gemini.structured(data, WEB_CONTENT, WebDescription))
-            if not info or not info.relevant or info.content_type not in ("article", "discussion", "long_video", "short_video"):
+            if not info:
+                ctx.candidate(page.url, label, "unavailable", "verification_unavailable")
+                continue
+            if not info.relevant or info.content_type not in ("article", "discussion", "long_video", "short_video"):
+                ctx.candidate(page.url, label, "excluded", "relevance")
                 continue
             when = parse_date(info.published_at)
             quote = " ".join((info.date_evidence or "").split())
             if (not matches(req, info.content_type) or not when or not cutoff <= when <= ctx.now or
                     not quote or quote not in " ".join(page.text.split()) or str(when.year) not in quote):
+                ctx.candidate(page.url, label, "excluded", "date_or_type")
                 continue
             title = sources[page.url].title or page.title
             if not title and info.title and info.title in page.text:
                 title = info.title
             if not title:
+                ctx.candidate(page.url, label, "unavailable", "page_unavailable")
                 continue
             creator = info.creator if info.creator and info.creator in page.text else None
             results.append(Content(content_id=stable_id(page.url), platform="web", content_type=info.content_type,
@@ -206,6 +245,12 @@ def workflow(req, ctx):
         ctx.items.extend(youtube[:youtube_slots] + web[:req.limit - youtube_slots])
     else:
         ctx.items.extend((youtube + web)[:req.limit])
+    kept_urls = {row.url for row in ctx.items}
+    for row in youtube + web:
+        if row.url in kept_urls:
+            ctx.candidate(row.url, row.title, "kept", "passed_checks")
+        else:
+            ctx.candidate(row.url, row.title, "excluded", "result_limit")
     candidates = [row for row in ctx.items if row.content_type not in ("article", "discussion")]
     for index, row in enumerate(candidates[:req.analyze_top], 1):
         ctx.progress(f"Analyzing video {index}/{min(req.analyze_top, len(candidates))}")

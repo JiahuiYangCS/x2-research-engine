@@ -40,9 +40,12 @@ def test_video_metadata_pagination_and_fallback(monkeypatch):
         return model(relevant_ids=[row["id"] for row in json.loads(text)["videos"]])
 
     monkeypatch.setattr(Gemini, "structured", structured)
-    result = research_content({"platform": "youtube", "limit": 2, "analyze_top": 1})
+    updates = {}
+    result = research_content({"platform": "youtube", "limit": 2, "analyze_top": 1},
+                              candidates=lambda event: updates.update({event.key: event}))
     assert search.call_count == 2
     assert result.status == "partial" and not result.is_mock
+    assert len(updates) == 2 and all(event.outcome == "kept" for event in updates.values())
     first, second = result.items
     assert first.views == 900 and first.likes is None and first.duration_seconds == 50
     assert first.content_type == "short_video_candidate" and second.content_type == "long_video"
