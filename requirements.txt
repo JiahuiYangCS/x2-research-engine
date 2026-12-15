@@ -1,3 +1,3 @@
-# Streamlit Community Cloud installs the interface and its workflow timeline from this checkout.
+# Streamlit Community Cloud installs the web interface and dealer archive from this checkout.
 -c requirements-lock.txt
 -e .[web]
