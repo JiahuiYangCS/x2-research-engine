@@ -141,6 +141,7 @@ def test_live_business_rotates_queries_and_avoids_extracting_seen_domains(monkey
     assert "first.example" in excluded
     assert not any("first.example" in url for url in extracted)
     assert len(first_terms) == len(terms) == 5 and first_terms != terms
+    assert first_terms[:2] != terms[:2]
     assert second.stats["skipped_seen"] == 2
     assert second.stats["result_count"] == 1
 

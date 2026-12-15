@@ -109,6 +109,9 @@ CANDIDATE_REASONS = {
     "page_unavailable": ("No readable source page", "没有可核验的网页正文"),
     "verification_unavailable": ("Verification service did not return usable evidence", "核验服务未返回可用结果"),
     "business_evidence": ("Required market and sales evidence", "核对目标市场和销售证据"),
+    "missing_market_evidence": ("Local operations could not be confirmed on the source pages", "来源网页缺少目标市场的本地经营证据"),
+    "missing_sales_evidence": ("Sales of the requested products could not be confirmed", "来源网页缺少销售所查产品的证据"),
+    "not_a_seller": ("The pages did not show a qualifying seller", "网页主要是目录、资讯、培训或服务，没有显示符合条件的销售业务"),
     "unverified_source": ("Source excerpt could not be verified", "来源原文无法核实"),
     "business_type": ("Different business type", "不符合所选企业类型"),
     "video_details": ("YouTube video details", "YouTube 视频详情"),
@@ -117,6 +120,71 @@ CANDIDATE_REASONS = {
     "passed_checks": ("Passed the checks for this run", "通过本轮核验"),
     "unfinished": ("Review did not finish", "本轮未完成核验"),
 }
+
+
+def explain_empty_dealer_job(manifest, stats, tr):
+    no_new = stats.get("discovery_outcome") == "no_new_results"
+    st.markdown(tr("**Why this search returned 0 businesses**", "**为什么这轮没有经销商结果**"))
+    if no_new:
+        st.info(tr(
+            "Search completed. New-only mode returns businesses whose local operation and sales could be verified and that were not in this search's history.",
+            "检索已完成。「只返回新发现」只收录同时满足三个条件的企业：有目标市场的本地经营证据、有销售所查产品的证据、没有在同范围历史中出现过。",
+        ))
+    elif manifest.errors and any(error.code != "no_results" for error in manifest.errors):
+        st.info(tr(
+            "A search or verification step ran into an error. The warnings above explain what stopped or limited this run.",
+            "搜索或核验遇到问题。请查看上方警告，了解这轮在哪个环节受影响。",
+        ))
+    else:
+        st.info(tr(
+            "The pages reviewed did not provide enough evidence for a business to qualify under these settings.",
+            "已检查的网页没有提供足够证据，能在这些条件下确认一家经销商。",
+        ))
+
+    states = stats.get("candidate_states", {})
+    stages = []
+    if states:
+        seen = sum(states.values())
+        stages.append(tr(f"Search found {seen} candidates", f"搜索发现 {seen} 个候选"))
+    for key, en, zh in (
+        ("candidate_domains", "selected for page retrieval", "安排提取网页"),
+        ("readable_domains", "with readable pages", "有可读网页"),
+        ("dealer_decisions", "screened by Gemini", "完成 Gemini 核验"),
+    ):
+        if key in stats:
+            count = stats[key]
+            stages.append(tr(f"{count} {en}", f"{count} 个{zh}"))
+    if stages:
+        st.caption(" → ".join(stages))
+
+    reasons = stats.get("candidate_reasons", {})
+    if reasons:
+        reason_labels = {
+            **CANDIDATE_REASONS,
+            "business_evidence": ("Insufficient evidence of local operation or sales", "未能确认本地经营或产品销售"),
+            "candidate_limit": ("Queued beyond this run's review limit", "排在本轮核验名额之后，未核验"),
+        }
+        for reason, count in sorted(reasons.items(), key=lambda pair: -pair[1]):
+            label = tr(*reason_labels.get(reason, ("Other review outcome", "其他核验情况")))
+            st.write(tr(f"{count} · {label}", f"{count} 个 · {label}"))
+    elif "candidate_domains" in stats:
+        st.caption(tr("This run did not save a breakdown of candidate decisions.", "这份旧记录没有保存逐项原因。"))
+
+    if no_new:
+        st.write(tr(
+            "To see previously discovered businesses, turn off New discoveries only or open an earlier result under Results and Exports.",
+            "想找到已经发现的公司，可以关闭「只返回新发现」重新检索，或到「结果与导出」打开历史记录。",
+        ))
+    if reasons.get("candidate_limit"):
+        st.write(tr(
+            "Raise the maximum results per run to send more candidates through verification.",
+            "如果有候选因名额而未核验，可以调高「每次最多返回几条」，让更多候选进入核验。",
+        ))
+    if no_new or all(error.code == "no_results" for error in manifest.errors):
+        st.write(tr(
+            "To find more businesses, try a related product term, such as FPV parts, TinyWhoop, or FPV goggles for this market.",
+            "想扩大覆盖面，可以用相邻产品词再搜，例如 FPV 配件、TinyWhoop 或 FPV 眼镜。",
+        ))
 
 
 def display_dealers(rows, directory, manifest, tr):
@@ -186,7 +254,8 @@ def display_result(directory, manifest, stats, tr):
     st.caption(tr("Mock Mode · fictional records", "模拟模式 · 演示数据") if manifest.is_mock
                else tr("Live Mode", "实查模式"))
     st.caption(f"Job ID · {manifest.job_id}")
-    if stats.get("discovery_outcome") == "no_new_results" and manifest.status == "success":
+    empty_dealer_job = manifest.task_type == "business" and not manifest.is_mock and manifest.result_count == 0
+    if not empty_dealer_job and stats.get("discovery_outcome") == "no_new_results" and manifest.status == "success":
         st.info(tr("Search completed. This batch had no new matches.", "检索完成。这一轮没有新的匹配结果。"))
     if "history_runs" in stats:
         st.caption(tr(
@@ -196,6 +265,8 @@ def display_result(directory, manifest, stats, tr):
     for error in manifest.errors:
         message = tr(error.message, ERRORS.get(error.code, error.message))
         st.warning(f"{error.provider or error.code} · {message}")
+    if empty_dealer_job:
+        explain_empty_dealer_job(manifest, stats, tr)
     if directory is None:
         return
     item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
@@ -526,12 +597,17 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None)
     submitted = research_form(section, tr, chinese, modes=modes, live_default=live_default and not live_only)
     storage_key = f"last-{section}"
     trace_key = f"trace-{section}"
+    request_key = f"request-{section}"
+    retry_key = f"retry-with-history-{section}"
+    if st.session_state.pop(retry_key, False) and (prior := st.session_state.get(request_key)):
+        submitted = ({**prior, "only_new": False}, False)
     if submitted:
         data, mock = submitted
         try:
             st.session_state[storage_key], st.session_state[trace_key] = run_with_progress(
                 data, settings, mock, output_dir, tr, chinese,
             )
+            st.session_state[request_key] = data
         except ValidationError:
             st.session_state.pop(storage_key, None)
             st.session_state.pop(trace_key, None)
@@ -543,6 +619,13 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None)
                 show_candidate_table(events, tr, result)
         if result.output_dir and result._manifest:
             display_result(Path(result.output_dir), result._manifest, result.stats, tr)
+            if section == "business" and not result.is_mock and result.stats.get("discovery_outcome") == "no_new_results":
+                def include_history():
+                    st.session_state[retry_key] = True
+                    st.session_state["business-only-new"] = False
+
+                st.button(tr("Search again including previously found businesses", "包含历史结果，用同样条件再查"),
+                          key=f"include-history-{result.job_id}", on_click=include_history)
         else:
             for error in result.errors:
                 st.error(tr(error.message, ERRORS.get(error.code, error.message)))

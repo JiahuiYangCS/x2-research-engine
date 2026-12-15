@@ -16,6 +16,7 @@ DIRECTORIES = {"facebook.com", "instagram.com", "reddit.com", "youtube.com", "li
                "ebay.com", "amazon.com", "wikipedia.org", "aliexpress.com"}
 CONTACT = ("contact", "about", "wholesale", "partnership", "support", "お問い合わせ", "kontakt", "contatti")
 UPDATES = re.compile(r"/(?:news|blog|topics?|press|announcements?|events?)(?:[/._-]|$)|お知らせ|新着情報", re.I)
+REJECTION_REASONS = {"missing_market_evidence", "missing_sales_evidence", "not_a_seller"}
 LINK = re.compile(r"(?:\]\(|href=[\"'])([^\s\"')]+)", re.I)
 
 
@@ -40,6 +41,7 @@ class PublicUpdate(BaseModel):
 class Identity(BaseModel):
     hostname: str
     eligible: bool
+    rejection_reason: str | None = None
     eligibility_evidence: list[EligibilityEvidence] = Field(default_factory=list)
     name: str | None = None
     business_type: BusinessType | None = None
@@ -219,12 +221,16 @@ def workflow(req, ctx):
         if not pages:
             ctx.candidate(host, host, "unavailable", "page_unavailable")
     ctx.progress(f"Readable website pages retrieved: {len(pages_by_url)}")
-    ctx.progress(f"Domains with readable pages for Gemini: {sum(bool(pages) for pages in pages_by_host.values())}")
+    ctx.stats["readable_domains"] = sum(bool(pages) for pages in pages_by_host.values())
+    ctx.stats["dealer_decisions"] = 0
+    ctx.progress(f"Domains with readable pages for Gemini: {ctx.stats['readable_domains']}")
     names = set()
     for host, identity in identify_candidates(req, ctx, pages_by_host):
+        ctx.stats["dealer_decisions"] += 1
         pages = pages_by_host[host]
         if not identity.eligible or not identity.name or not identity.business_type:
-            ctx.candidate(host, host, "excluded", "business_evidence")
+            reason = identity.rejection_reason
+            ctx.candidate(host, host, "excluded", reason if reason in REJECTION_REASONS else "business_evidence")
             continue
         grounded = False
         for item in identity.eligibility_evidence:

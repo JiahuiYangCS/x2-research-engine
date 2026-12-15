@@ -35,7 +35,12 @@ def queries(country, industry, business_type, pass_number=0):
         first, second = angles[(pass_number - 1) % len(angles)]
         english[1:] = [f"{industry} {location} {business_type if business_type != 'all' else ''} {angle}".strip()
                        for angle in (first, second)]
-    return [pattern.format(industry=industry) for pattern in patterns[:2]] + english
+    localized = patterns[:2]
+    if pass_number and len(patterns) > 2:
+        alternatives = patterns[2:]
+        start = 2 * (pass_number - 1)
+        localized = [alternatives[(start + index) % len(alternatives)] for index in range(2)]
+    return [pattern.format(industry=industry) for pattern in localized] + english
 
 
 class Tavily:

@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import dataclass
 
 from .http import Budget, HTTP, ProviderError
@@ -36,11 +37,21 @@ class ResearchContext:
         self.briefs = []
         self.dealer_activity = []
         self.candidates = candidates
+        self.candidate_outcomes = {}
 
     def candidate(self, key, label, outcome, reason="", *, rank=None, review_limit=None):
+        self.candidate_outcomes[key] = (outcome, reason)
         if self.candidates is not None:
             self.candidates(CandidateUpdate(self.settings.redact(key), self.settings.redact(label[:180]),
                                             outcome, reason, rank, review_limit))
+
+    def candidate_stats(self):
+        if not self.candidate_outcomes:
+            return {}
+        states = Counter(outcome for outcome, _ in self.candidate_outcomes.values())
+        reasons = Counter(reason for outcome, reason in self.candidate_outcomes.values()
+                          if outcome in ("excluded", "pending", "unavailable") and reason)
+        return {"candidate_states": dict(states), "candidate_reasons": dict(reasons)}
 
     def close(self):
         self.http.close()

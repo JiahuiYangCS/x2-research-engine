@@ -45,6 +45,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates):
             finally:
                 ctx.close()
                 stats.update(ctx.stats, provider_attempts=dict(ctx.budget.attempts))
+                stats.update(ctx.candidate_stats())
     except LockBusy:
         notes.append(JobError(code="collection_busy", message="Another new-only run is active for this collection. Retry after it finishes."))
     except KeyboardInterrupt:

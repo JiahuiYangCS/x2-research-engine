@@ -69,6 +69,8 @@ def test_live_business_with_fixture_endpoints(monkeypatch):
         "a.example": ("kept", "passed_checks"), "b.example": ("excluded", "duplicate"),
         "c.example": ("kept", "passed_checks"),
     }
+    assert result.stats["candidate_states"] == {"kept": 2, "excluded": 1}
+    assert result.stats["candidate_reasons"] == {"duplicate": 1}
     assert search.call_count == 1 and verify.call_count == 2
     assert {r.email for r in result.items} == {"sales@a.example", "info@c.example"}
     assert all(row.email_status == "catch_all" and row.size_level == "medium" for row in result.items)

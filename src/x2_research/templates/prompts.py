@@ -1,6 +1,10 @@
 BUSINESS = (
     "Evaluate every candidate independently. Return one decision per candidate, repeat its exact hostname, "
     "and use only that candidate's pages as evidence. Mark rejected candidates ineligible. "
+    "For rejected candidates, use rejection_reason='not_a_seller' if these are primarily directory, review, "
+    "school or service pages without sales; 'missing_market_evidence' if local operation cannot be confirmed; "
+    "or 'missing_sales_evidence' if selling the requested products cannot be confirmed. "
+    "Use null for qualified candidates or when none of the codes can be grounded in the supplied pages. "
     "Identify the business behind each candidate hostname. Include it only with evidence of an actual "
     "business based in the requested country or an official local operation, and selling the requested "
     "industry products. Shipping to a country alone is insufficient. Pick the primary sales type. "

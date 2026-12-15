@@ -140,6 +140,40 @@ show_candidate_table({event.key: event}, lambda en, zh: zh)
     assert any("排除 0 · 未核验 1" in entry.value for entry in app.caption)
 
 
+def test_streamlit_explains_empty_dealer_search_and_can_include_history(monkeypatch, tmp_path):
+    from uuid import uuid4
+
+    from x2_research import web
+    from x2_research.core.export import export
+    from x2_research.schemas import BusinessRequest, DealerResult, utcnow
+
+    monkeypatch.setenv("X2_STREAMLIT_LIVE_ONLY", "1")
+    ConfigManager().update({"TAVILY_API_KEY": "fictional-tavily", "GEMINI_API_KEY": "fictional-gemini"})
+    requests = []
+
+    def run_fixture(params, **options):
+        request = BusinessRequest.model_validate(params)
+        requests.append(request)
+        stats = {"requested_count": request.limit, "result_count": 0}
+        if request.only_new:
+            stats.update(discovery_outcome="no_new_results", candidate_states={"excluded": 3},
+                         candidate_reasons={"missing_sales_evidence": 3})
+        result = DealerResult(job_id=uuid4(), task_type="business", status="success",
+                              collected_at=utcnow(), items=[], stats=stats)
+        export(options["output_dir"] or tmp_path, request, result)
+        return result
+
+    monkeypatch.setattr(web, "run_research", run_fixture)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=12).run()
+    next(button for button in app.button if button.label == "开始检索").click().run()
+    assert any("3 个 · 来源网页缺少销售所查产品的证据" in entry.value for entry in app.markdown)
+    next(button for button in app.button if button.label == "包含历史结果，用同样条件再查").click().run()
+    assert not app.exception
+    assert len(requests) == 2
+    assert requests[1] == requests[0].model_copy(update={"only_new": False})
+    assert not app.checkbox(key="business-only-new").value
+
+
 def test_mcp_stdio_tools_actual_protocol(tmp_path):
     async def probe():
         params = StdioServerParameters(command=sys.executable, args=[
