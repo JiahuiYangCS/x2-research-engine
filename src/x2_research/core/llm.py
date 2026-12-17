@@ -80,7 +80,7 @@ class Gemini:
                 timeout=httpx.Timeout(self.settings.video_timeout if video_url else 60, connect=10),
                 response_format={"type": "text", "mime_type": "application/json",
                                  "schema": model.model_json_schema()},
-                generation_config={"max_output_tokens": 4096},
+                generation_config={"max_output_tokens": 8192 if video_url else 4096},
             ))
             try:
                 return model.model_validate_json(result.output_text or "")

@@ -55,7 +55,11 @@ x2-research doctor --json
 
 `x2-research config status` 查看状态；`config set gemini` 隐藏输入；`config all` 批量配置；`config delete hunter` 删除本地值；`config models --text-model MODEL --video-model MODEL` 设置模型；`doctor --test all` 显式测试。连接测试会发请求，可能占用额度。
 
-每任务最多 25 条输出、75 个域名或网页候选、两页 YouTube 搜索、最多 5 个视频分析。默认分析 3 个，视频超过 20 分钟或不可用时降级。经销商优先使用官网公开的通用商务邮箱。视频的播放量、点赞量与评论量直接来自 YouTube，网页按核验的发布日期排列。未确认的 Shorts 仅标为候选。YouTube API 元数据导出标有刷新或删除日期，部署方及数据接收方应按 [YouTube 开发者政策](https://developers.google.com/youtube/terms/developer-policies) 于相应期限刷新或删除可缓存数据。服务无后台调度，输出快照的维护由使用方负责。
+每任务最多 25 条输出、75 个域名或网页候选、两页 YouTube 搜索、最多 25 个视频分析。网页界面默认分析 10 个视频，命令行和 API 默认分析 3 个。超过 20 分钟或无法读取的视频用可用的标题和简介展示。经销商优先使用官网公开的通用商务邮箱。视频的播放量、点赞量与评论量直接来自 YouTube，网页按核验的发布日期排列。未确认的 Shorts 仅标为候选。YouTube API 元数据导出标有刷新或删除日期，部署方及数据接收方应按 [YouTube 开发者政策](https://developers.google.com/youtube/terms/developer-policies) 于相应期限刷新或删除可缓存数据。服务无后台调度，输出快照的维护由使用方负责。
+
+内容详情可从本轮结果、任务历史和累计记录打开。网页正文摘要和要点保存在 `content.json` 的 `description`，YouTube 的同名字段是发布者原始简介。可读取的 YouTube 视频会在 `briefs.json` 中记录叙事概述、画面和声音描述，以及按时间排列的分镜。
+
+符合条件但未进入本轮正式结果的实查内容保存在 `content_queue.json`。在同一检索范围选「只返回新发现」时，会优先收录符合当前筛选条件的队列条目。网页也可以点「继续收录已核验结果」。
 
 ## 交付和接入
 

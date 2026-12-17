@@ -9,7 +9,7 @@ from hashlib import sha256
 from .core.clean import domain, name_key, normalize_url
 from .core.locking import file_lock
 from .results import artifact, manifests, read_optional_items
-from .schemas import REQUEST, ContentResult, Dealer, DealerActivity, DealerObservation, DealerResult
+from .schemas import REQUEST, Content, ContentResult, Dealer, DealerActivity, DealerObservation, DealerResult
 
 REJECTION_REASONS = {"business_evidence", "missing_market_evidence", "missing_sales_evidence",
                      "not_a_seller", "unverified_source", "business_type", "directory"}
@@ -44,6 +44,7 @@ class DiscoveryHistory:
     domains: dict[str, None] = field(default_factory=dict)
     companies: set[str] = field(default_factory=set)
     urls: set[str] = field(default_factory=set)
+    queued_content: dict[str, Content] = field(default_factory=dict)
     skipped: set[str] = field(default_factory=set)
     dealers: dict[str, Dealer] = field(default_factory=dict)
     reusable_dealers: dict[str, Dealer] = field(default_factory=dict)
@@ -121,4 +122,11 @@ def load_history(output_dir, request, mock, now, *, before=None):
                 ):
                     if url := normalize_url(item.url):
                         history.urls.add(url)
+            if saved.notes == request.notes:
+                for item in read_optional_items(directory, manifest, "content_queue.json", Content):
+                    if (url := normalize_url(item.url)) and (
+                        item.platform != "youtube" or
+                        (item.collected_at.tzinfo is not None and item.collected_at > youtube_cutoff)
+                    ):
+                        history.queued_content.setdefault(url, item)
     return history

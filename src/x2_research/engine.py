@@ -37,7 +37,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
     notes, items, briefs, dealer_activity = [], [], [], []
     stats = {"requested_count": req.limit}
     status, settings, history = None, None, None
-    observations, content_observations = [], []
+    observations, content_observations, content_queue = [], [], []
     try:
         settings = Settings.load(config, output_dir)
         # Avoid including configured credentials even if accidentally pasted into notes.
@@ -52,6 +52,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
         else:
             ctx = ResearchContext(settings, stamp, notify, history, candidates, timeline)
             items, briefs, notes, dealer_activity = ctx.items, ctx.briefs, ctx.errors, ctx.dealer_activity
+            content_queue = ctx.content_queue
             try:
                 (business.workflow if req.task_type == "business" else content.workflow)(req, ctx)
             finally:
@@ -100,8 +101,9 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
         notes.append(JobError(code="insufficient_results", message=f"Found {len(items)} of {req.limit} requested records."))
     if status is None:
         status = "partial" if items and notes else "success" if items else "failed"
-    if not mock and any(getattr(item, "platform", None) == "youtube" for item in items):
-        stats["youtube_refresh_or_delete_by"] = (stamp + timedelta(days=30)).isoformat()
+    youtube_dates = [item.collected_at for item in items + content_queue if getattr(item, "platform", None) == "youtube"]
+    if not mock and youtube_dates:
+        stats["youtube_refresh_or_delete_by"] = (min(youtube_dates) + timedelta(days=30)).isoformat()
     stats["result_count"] = len(items)
     cls = DealerResult if req.task_type == "business" else ContentResult
 
@@ -118,6 +120,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
     result._dealer_activity = [clean_model(activity) for activity in dealer_activity]
     result._dealer_observations = [clean_model(item) for item in observations]
     result._content_observations = [clean_model(item) for item in content_observations]
+    result._content_queue = [clean_model(item) for item in content_queue]
     for entry in timeline.entries:
         if entry.status == "running":
             timeline.finish(entry, "interrupted")

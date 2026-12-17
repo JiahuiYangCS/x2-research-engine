@@ -13,12 +13,12 @@ from .content_book import content_platform
 from .core.clean import normalize_url
 from .core.export import export
 from .results import artifact, manifests, read_optional_items
-from .schemas import BusinessRequest, ContentObservation, ContentRequest, ContentResult, DealerResult
+from .schemas import BusinessRequest, Content, ContentObservation, ContentRequest, ContentResult, DealerResult
 
 GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
 ARCHIVE_FILES = {"request.json", "dealers.json", "dealers.csv", "manifest.json",
                  "dealer_activity.json", "dealer_candidates.json", "research_trace.json",
-                 "content.json", "content.csv", "briefs.json", "content_candidates.json"}
+                 "content.json", "content.csv", "briefs.json", "content_candidates.json", "content_queue.json"}
 
 
 class ArchiveError(Exception):
@@ -134,10 +134,13 @@ def import_local_research(source: Path, destination: Path) -> int:
                 items = [item for item in result.items if item.platform == "web" and content_platform(item.url) == "web"]
                 candidates = [item for item in read_optional_items(directory, manifest, "content_candidates.json", ContentObservation)
                               if content_platform(normalize_url(item.url)) == "web"]
-                if not items and not candidates:
+                queue = [item for item in read_optional_items(directory, manifest, "content_queue.json", Content)
+                         if item.platform == "web" and content_platform(normalize_url(item.url)) == "web"]
+                if not items and not candidates and not queue:
                     continue
                 web_result = result.model_copy(update={"items": items, "errors": [], "stats": {"result_count": len(items)}})
                 web_result._content_observations = candidates
+                web_result._content_queue = queue
                 export(Path(folder), request, web_result)
                 prepared = Path(folder) / directory.name
             else:

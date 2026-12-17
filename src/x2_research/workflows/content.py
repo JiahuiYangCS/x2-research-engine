@@ -21,6 +21,8 @@ class WebDescription(BaseModel):
     creator: str | None = None
     published_at: str | None = None
     date_evidence: str | None = None
+    summary: str | None = None
+    key_points: list[str] = Field(default_factory=list)
 
 
 class VideoDescription(BaseModel):
@@ -47,7 +49,7 @@ def matches(req, kind):
     return kind == req.content_type
 
 
-def youtube_items(req, ctx, cutoff):
+def youtube_items(req, ctx, cutoff, queued_urls):
     has_model = ctx.available("gemini")
     history = ctx.history
     searches = (("date", 1), ("viewCount", 1)) if history and history.previous_runs else (("viewCount", 2),)
@@ -61,6 +63,8 @@ def youtube_items(req, ctx, cutoff):
             requested = []
             for code in new_ids:
                 url = video_url(code)
+                if url in queued_urls:
+                    continue
                 if history and history.repeated(url, history.urls):
                     ctx.candidate(url, f"YouTube · {code}", "excluded", "history")
                 else:
@@ -105,7 +109,7 @@ def youtube_items(req, ctx, cutoff):
     return sorted(items, key=lambda row: (row.views is not None, row.views or 0, row.published_at), reverse=True)
 
 
-def web_items(req, ctx, cutoff):
+def web_items(req, ctx, cutoff, queued_urls):
     if not all([ctx.available("tavily"), ctx.available("gemini")]):
         return []
     sources = {}
@@ -130,6 +134,8 @@ def web_items(req, ctx, cutoff):
     for suffix in terms:
         for page in ctx.call(lambda: ctx.tavily.search_web(f"{req.topic} {suffix}", min(20, req.limit * 2),
                                                           days=req.days), []):
+            if page.url in queued_urls:
+                continue
             if domain(page.url) not in ("youtube.com", "youtu.be", "m.youtube.com"):
                 if not ctx.history or not ctx.history.repeated(page.url, ctx.history.urls):
                     sources.setdefault(page.url, page)
@@ -181,14 +187,20 @@ def web_items(req, ctx, cutoff):
                 ctx.candidate(page.url, label, "unavailable", "page_unavailable")
                 continue
             creator = info.creator if info.creator and info.creator in page.text else None
+            description = "\n\n".join(part for part in (
+                (info.summary or "").strip(),
+                "\n".join(f"• {point.strip()}" for point in info.key_points if point.strip()),
+            ) if part)
             results.append(Content(content_id=stable_id(page.url), platform="web", content_type=info.content_type,
                                    title=title, url=page.url, creator=creator, published_at=when,
-                                   topic=req.topic, source_urls=[page.url], collected_at=ctx.now))
+                                   description=description or None, topic=req.topic, source_urls=[page.url],
+                                   collected_at=ctx.now))
     return sorted({row.url: row for row in results}.values(), key=lambda row: row.published_at, reverse=True)
 
 
 def analyze(item, ctx):
-    metadata = {"title": item.title, "description": item.description, "topic": item.topic}
+    metadata = {"title": item.title, "description": item.description, "topic": item.topic,
+                "duration_seconds": item.duration_seconds}
     # Limit media length independently of the number of analysis calls.
     can_watch = item.platform == "youtube" and 0 < (item.duration_seconds or 0) <= 1200
     observed = None
@@ -198,8 +210,12 @@ def analyze(item, ctx):
     if observed and observed.media_observed:
         details = observed.model_dump(exclude={"media_observed"})
         details["topic"] = details["topic"] or item.topic
-        details["key_moments"] = [moment for moment in details["key_moments"]
-                                  if valid_timestamp(moment["timestamp"], item.duration_seconds)]
+        moments = {}
+        for moment in observed.key_moments:
+            seconds = timestamp_seconds(moment.timestamp)
+            if seconds is not None and seconds <= item.duration_seconds and moment.observation.strip():
+                moments.setdefault(seconds, moment)
+        details["key_moments"] = [moments[seconds] for seconds in sorted(moments)]
         item.analysis_status = "video_analyzed"
         return Blueprint(content_id=item.content_id, url=item.url, analysis_status=item.analysis_status, **details)
     ctx.problem("metadata_only", "Some requested videos could not be analyzed as media; metadata-only briefs were returned.",
@@ -212,13 +228,13 @@ def analyze(item, ctx):
     )
 
 
-def valid_timestamp(value, duration):
+def timestamp_seconds(value):
     if not re.fullmatch(r"(?:\d+:)?\d{1,2}:[0-5]\d", value):
-        return False
+        return None
     total = 0
     for component in value.split(":"):
         total = total * 60 + int(component)
-    return duration is None or total <= duration
+    return total
 
 
 def workflow(req, ctx):
@@ -226,34 +242,52 @@ def workflow(req, ctx):
         ctx.problem("incompatible_filter", "Choose web or all to search for articles or discussions.")
         return
     cutoff = ctx.now - timedelta(days=req.days)
+    queued = {}
+    if ctx.history:
+        queued = {
+            url: row for url, row in ctx.history.queued_content.items()
+            if url not in ctx.history.urls and req.platform in ("all", row.platform)
+            and matches(req, row.content_type) and row.published_at and row.published_at.tzinfo is not None
+            and cutoff <= row.published_at <= ctx.now
+        }
+    carried = sorted(queued.values(), key=lambda row: row.collected_at)[:req.limit]
+    ctx.items.extend(carried)
+    if carried:
+        ctx.progress(f"Loading verified content from the previous queue: {len(carried)}")
+        for row in carried:
+            ctx.candidate(row.url, row.title, "kept", "reused_content_queue")
+    remaining = req.limit - len(carried)
     youtube, web = [], []
-    if req.platform in ("youtube", "all") and req.content_type not in ("article", "discussion"):
+    if remaining and req.platform in ("youtube", "all") and req.content_type not in ("article", "discussion"):
         if ctx.available("youtube"):
             if ctx.history and ctx.history.previous_runs:
                 ctx.progress("Searching recent uploads and popular YouTube videos")
             else:
                 ctx.progress("Searching YouTube by view count")
-            youtube = youtube_items(req, ctx, cutoff)
-    if req.platform in ("web", "all"):
+            youtube = youtube_items(req, ctx, cutoff, queued)
+    if remaining and req.platform in ("web", "all"):
         ctx.progress("Searching recent public web content")
-        web = web_items(req, ctx, cutoff)
+        web = web_items(req, ctx, cutoff, queued)
     ctx.stats.update(youtube_candidates=len(youtube), web_candidates=len(web))
-    if req.platform in ("youtube", "all"):
+    if youtube:
         ctx.progress(f"YouTube videos retained before the result limit: {len(youtube)}")
-    if req.platform in ("web", "all"):
+    if web:
         ctx.progress(f"Web results retained before the result limit: {len(web)}")
     ctx.stats["ordering"] = "YouTube by API viewCount; web by verified date; separate platform groups"
-    if req.platform == "all" and youtube and web and req.limit >= 2:
-        youtube_slots = min(len(youtube), max((req.limit + 1) // 2, req.limit - len(web)))
-        ctx.items.extend(youtube[:youtube_slots] + web[:req.limit - youtube_slots])
+    if req.platform == "all" and youtube and web and remaining >= 2:
+        youtube_slots = min(len(youtube), max((remaining + 1) // 2, remaining - len(web)))
+        ctx.items.extend(youtube[:youtube_slots] + web[:remaining - youtube_slots])
     else:
-        ctx.items.extend((youtube + web)[:req.limit])
+        ctx.items.extend((youtube + web)[:remaining])
     kept_urls = {row.url for row in ctx.items}
     for row in youtube + web:
         if row.url in kept_urls:
             ctx.candidate(row.url, row.title, "kept", "passed_checks")
         else:
-            ctx.candidate(row.url, row.title, "excluded", "result_limit")
+            ctx.content_queue.append(row)
+            ctx.candidate(row.url, row.title, "pending", "queued_for_next_run")
+    ctx.stats["reused_queued_content"] = len(carried)
+    ctx.stats["queued_content"] = len(queued) - len(carried) + len(ctx.content_queue)
     candidates = [row for row in ctx.items if row.content_type not in ("article", "discussion")]
     for index, row in enumerate(candidates[:req.analyze_top], 1):
         ctx.progress(f"Analyzing video {index}/{min(req.analyze_top, len(candidates))}")

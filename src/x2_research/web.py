@@ -21,9 +21,11 @@ from .countries import MARKETS, market_label
 from .dealer_archive import ArchiveError, import_local_research
 from .dealer_book import dealer_book
 from .engine import run_research
+from .record_numbers import record_numbers
 from .results import artifact, manifests, read_items, read_optional_items, result_timestamp
 from .schemas import (
-    REQUEST, BriefResult, BusinessRequest, ContentRequest, ContentResult, DealerActivity, DealerResult, Manifest, utcnow,
+    REQUEST, Blueprint, BriefResult, BusinessRequest, Content, ContentRequest, ContentResult, DealerActivity,
+    DealerResult, Manifest, utcnow,
 )
 from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
 from .web_archive import select_archive
@@ -117,6 +119,8 @@ CANDIDATE_REASONS = {
     "directory": ("Directory, marketplace, or social platform", "属于目录、平台或社交网站"),
     "candidate_limit": ("Found; not reached within this run's review limit", "已搜到，排在本轮核验名额之后"),
     "result_limit": ("Outside the requested result limit", "超出本轮返回上限"),
+    "queued_for_next_run": ("Verified and saved for the next batch", "已核验并保存，下一轮优先收录"),
+    "reused_content_queue": ("Loaded from the verified queue", "从已核验队列收录"),
     "page_unavailable": ("No readable source page", "没有可核验的网页正文"),
     "verification_unavailable": ("Verification service did not return usable evidence", "核验服务未返回可用结果"),
     "business_evidence": ("Required market and sales evidence", "核对目标市场和销售证据"),
@@ -238,13 +242,15 @@ def register_table(rows, labels, columns, key, tr):
         "group": st.column_config.TextColumn(tr("Color and meaning", "颜色与含义"), width="medium"),
         "link": st.column_config.LinkColumn(tr("Link", "链接"), display_text=tr("Open", "打开链接")),
         "reason": st.column_config.TextColumn(tr("Why it was not included", "未收录原因"), width="large"),
-        "record_id": st.column_config.TextColumn(tr("Permanent record ID", "固定记录 ID"), width="medium"),
+        "record_id": st.column_config.TextColumn(tr("Record number", "记录编号"), width="small"),
         **columns,
     })
     return visible
 
 
 def candidate_note(item, tr):
+    if item.reason == "queued_for_next_run":
+        return tr(*CANDIDATE_REASONS[item.reason])
     outcome = tr(*CANDIDATE_OUTCOMES[item.outcome])
     if item.reason == "business_evidence" and item.outcome == "excluded":
         return tr("Local operations or sales evidence could not be confirmed", "未能确认本地经营或销售证据")
@@ -252,7 +258,7 @@ def candidate_note(item, tr):
     return f"{outcome} · {detail}" if detail else outcome
 
 
-def display_dealer_book(roots, tr):
+def display_dealer_book(roots, tr, number_root):
     entries, latest_job_id = dealer_book(roots)
     labels = register_labels(tr)
     st.subheader(tr("Dealer records", "累计经销商记录"))
@@ -263,6 +269,7 @@ def display_dealer_book(roots, tr):
     if not entries:
         st.info(tr("No live dealer records are available in this session.", "当前会话暂无实查经销商记录。"))
         return
+    numbers = record_numbers(number_root, "D", (entry.record_id for entry in entries))
     country_codes = sorted({entry.country for entry in entries})
     business_types = sorted({entry.dealer.business_type if entry.dealer else "unknown" for entry in entries})
     industries = sorted({industry for entry in entries for industry in entry.industries}, key=str.casefold)
@@ -287,7 +294,7 @@ def display_dealer_book(roots, tr):
                 or (selected_statuses and category not in selected_statuses)):
             continue
         activity = entry.activity
-        record_id = str(entry.record_id)
+        record_id = numbers[str(entry.record_id)]
         if row:
             by_record[record_id] = entry
         table.append({
@@ -314,7 +321,7 @@ def display_dealer_book(roots, tr):
         return
     key = st.selectbox(
         tr("Company details", "查看公司详情"), tuple(by_record),
-        format_func=lambda row_id: f"{by_record[row_id].label} ({by_record[row_id].country})",
+        format_func=lambda row_id: f"{row_id} · {by_record[row_id].label} ({by_record[row_id].country})",
         key="dealer-book-company",
     )
     entry = by_record[key]
@@ -364,14 +371,71 @@ def display_dealer_results(rows, directory, manifest, tr):
     })
 
 
-def display_content_book(roots, tr):
+def display_content_detail(item, brief, tr):
+    if brief and brief.analysis_status == "video_analyzed":
+        st.caption(tr("Based on available video frames and audio", "基于实际读取到的视频画面或音频"))
+        for label, value in (
+            (tr("What happens", "视频内容与叙事"), brief.narrative_structure),
+            (tr("Opening hook", "开场"), brief.hook),
+            (tr("Visual style", "画面风格"), brief.visual_style),
+            (tr("Camera work", "镜头与运镜"), "\n".join(brief.camera_techniques)),
+            (tr("Editing and transitions", "剪辑与转场"), brief.editing_style),
+            (tr("Music, speech and sound", "配乐、人声与音效"), brief.audio_style),
+            (tr("Product presentation", "产品呈现"), brief.product_presentation),
+        ):
+            if value:
+                st.markdown(f"**{label}**")
+                st.text(value)
+        if brief.key_moments:
+            st.markdown(tr("**Storyboard by timestamp**", "**按时间查看分镜**"))
+            for moment in brief.key_moments:
+                st.text(f"{moment.timestamp}\n{moment.observation}")
+    if item.description:
+        st.markdown(tr("**Webpage summary**", "**网页内容摘要**") if item.platform == "web"
+                    else tr("**Publisher’s description**", "**发布者简介**"))
+        st.text(item.description)
+    if item.content_type not in {"article", "discussion"} and not (brief and brief.analysis_status == "video_analyzed"):
+        st.caption(tr("No analysis of the original video is saved for this result.",
+                      "这条结果暂无已保存的原视频画面和声音分析。"))
+    elif not item.description and not brief:
+        st.caption(tr("No summary was saved for this result.", "这条结果暂无已保存的正文摘要。"))
+
+
+def display_content_results(rows, directory, manifest, tr):
+    if not rows:
+        return
+    table_rows = rows
+    if manifest.is_mock:
+        table_rows = [{field: value for field, value in row.items()
+                       if field not in {"url", "source_urls", "thumbnail_url"}} for row in rows]
+    st.dataframe(table_rows, hide_index=True, column_config={
+        "title": tr("Title", "标题"), "url": st.column_config.LinkColumn(tr("Link", "链接")),
+        "description": st.column_config.TextColumn(tr("Summary or publisher’s description", "摘要或发布者简介"),
+                                                   width="large"),
+        "source_urls": tr("Source links", "来源链接"),
+        "published_at": tr("Publication date", "发布日期"), "views": tr("Views", "播放量"),
+        "analysis_status": tr("Analysis status", "分析状态"),
+    })
+    items = {row["content_id"]: Content.model_validate(row) for row in rows}
+    selected = st.selectbox(
+        tr("View content details", "查看内容详情"), tuple(items),
+        format_func=lambda key: items[key].title, key=f"content-detail-{manifest.job_id}",
+    )
+    item = items[selected]
+    briefs = read_optional_items(directory, manifest, "briefs.json", Blueprint)
+    display_content_detail(item, next((brief for brief in briefs if brief.content_id == item.content_id), None), tr)
+
+
+def display_content_book(roots, tr, number_root):
     entries, latest_job_id = content_book(roots)
+    numbers = record_numbers(number_root, "C", (entry.record_id for entry in entries))
     labels = register_labels(tr)
     st.subheader(tr("Content records", "累计内容记录"))
     st.caption(tr("Filter by the source platform, content type, topic or status. YouTube results are shown from this tab's recent searches.",
                   "可按平台、内容类型、主题和状态筛选。YouTube 显示此标签页的近期检索记录。"))
     cutoff = utcnow().date() - timedelta(days=30)
     rows = []
+    by_record = {}
     type_labels = {**CONTENT_TYPES, "video": ("Video", "视频"),
                    "short_video_candidate": ("Possible short video", "疑似短视频"),
                    "unknown": ("Unconfirmed", "未确认类型")}
@@ -383,11 +447,14 @@ def display_content_book(roots, tr):
             continue
         kind = item.content_type if item else "unknown"
         category = "invalid" if item is None else "new" if entry.first_job_id == latest_job_id else "old"
+        record_id = numbers[str(entry.record_id)]
+        if item:
+            by_record[record_id] = entry
         rows.append({
             "name": entry.label, "group": labels[category], "platform": platform, "type": kind,
             "topic": sorted(entry.topics, key=str.casefold), "creator": (item.creator or "—") if item else "—",
             "link": entry.url, "reason": candidate_note(entry.candidate, tr) if entry.candidate else "—",
-            "checked": stamp.date().isoformat(), "record_id": str(entry.record_id), "_kind": category,
+            "checked": stamp.date().isoformat(), "record_id": record_id, "_kind": category,
         })
     if not rows:
         st.info(tr("No saved live content records are available.", "暂无已保存的实查内容记录。"))
@@ -411,11 +478,19 @@ def display_content_book(roots, tr):
             continue
         visible.append({**row, "platform": tr(*PLATFORMS[row["platform"]]), "type": tr(*type_labels[row["type"]]),
                         "topic": ", ".join(row["topic"])})
-    register_table(visible, labels, {
+    page_rows = register_table(visible, labels, {
         "name": st.column_config.TextColumn(tr("Title", "标题"), width="large"),
         "platform": tr("Platform", "平台"), "type": tr("Content type", "内容类型"),
         "topic": tr("Topic", "主题"), "creator": tr("Creator", "发布者"), "checked": tr("Last seen", "最近发现日期"),
     }, "content-book", tr)
+    available = tuple(row["record_id"] for row in page_rows if row["record_id"] in by_record)
+    if available:
+        selected = st.selectbox(
+            tr("View saved content details", "查看已保存的内容详情"), available,
+            format_func=lambda key: f"{key} · {by_record[key].label}", key="content-book-detail",
+        )
+        entry = by_record[selected]
+        display_content_detail(entry.content, entry.brief, tr)
 
 
 def display_result(directory, manifest, stats, tr):
@@ -432,6 +507,12 @@ def display_result(directory, manifest, stats, tr):
             f"Related history: {stats['history_runs']} runs · {stats['skipped_seen']} previously seen candidates skipped",
             f"参考 {stats['history_runs']} 次同范围任务 · 跳过 {stats['skipped_seen']} 个已见候选",
         ))
+    if reused := stats.get("reused_queued_content"):
+        st.caption(tr(f"Included {reused} results from the verified queue.",
+                      f"本轮从已核验队列收录了 {reused} 条。"))
+    if queued := stats.get("queued_content"):
+        st.info(tr(f"{queued} verified results are saved for the next batch with the same search.",
+                   f"还有 {queued} 条已核验结果，保持检索条件不变，下一轮会优先收录。"))
     for error in manifest.errors:
         message = tr(error.message, ERRORS.get(error.code, error.message))
         st.warning(f"{error.provider or error.code} · {message}")
@@ -446,19 +527,10 @@ def display_result(directory, manifest, stats, tr):
             "These results use sample data. Exports include .example placeholders for testing.",
             "这是模拟结果。导出文件中的 .example 地址是供测试用的占位符。",
         ))
-        placeholder_fields = {"website", "url", "contact_url", "source_urls",
-                              "email_source_urls", "thumbnail_url", "email"}
-        rows = [{field: value for field, value in row.items() if field not in placeholder_fields}
-                for row in rows]
     if manifest.task_type == "business":
         display_dealer_results(rows, directory, manifest, tr)
     else:
-        st.dataframe(rows, hide_index=True, column_config={
-            "title": tr("Title", "标题"), "url": st.column_config.LinkColumn(tr("Link", "链接")),
-            "source_urls": tr("Source links", "来源链接"),
-            "published_at": tr("Publication date", "发布日期"), "views": tr("Views", "播放量"),
-            "analysis_status": tr("Analysis status", "分析状态"),
-        })
+        display_content_results(rows, directory, manifest, tr)
     downloads = sorted(manifest.files.items(), key=lambda item: item[0] in ("request.json", "manifest.json"))
     for name, file in downloads:
         st.download_button(
@@ -511,7 +583,11 @@ def research_form(kind, tr, chinese, *, modes, live_default):
                 days=st.selectbox(tr("Lookback days", "回溯天数"), (7, 30, 90), index=1),
                 content_type=st.selectbox(tr("Content type", "内容类型"), tuple(CONTENT_TYPES),
                                          format_func=lambda value: tr(*CONTENT_TYPES[value])),
-                analyze_top=st.number_input(tr("Videos to analyze", "最多分析几个视频"), 0, 5, 3),
+                analyze_top=st.number_input(
+                    tr("Videos to analyze in detail", "最多详细分析几个视频"), 0, 25, 10,
+                    help=tr("Full video analysis takes extra time and uses Gemini quota. Set 0 to skip it.",
+                            "分析原视频会多花时间并使用 Gemini 额度。设为 0 可跳过视频分析。"),
+                ),
             )
         params["limit"] = st.number_input(
             tr("Maximum results per run", "每次最多返回几条"), 1, 25, 10,
@@ -695,14 +771,21 @@ def show_candidate_table(events, tr, result=None):
                       if reason == "business_evidence" else tr("Topic match could not be confirmed", "未通过主题相关性筛选"))
         elif outcome == "unavailable" and reason == "video_details":
             detail = tr("YouTube did not return video details", "YouTube 未返回视频详情")
-        counts[outcome] += 1
-        rows.append(dict(zip(labels, (event.label, tr(*CANDIDATE_OUTCOMES[outcome]), detail))))
+        if reason == "queued_for_next_run":
+            counts["queued"] += 1
+            status = tr("Verified and queued", "已核验，待收录")
+        else:
+            counts[outcome] += 1
+            status = tr(*CANDIDATE_OUTCOMES[outcome])
+        rows.append(dict(zip(labels, (event.label, status, detail))))
     if rows:
         kept, excluded, unavailable, pending = (counts[key] for key in ("kept", "excluded", "unavailable", "pending"))
         st.caption(tr(
             f"Candidates seen {len(rows)} · Kept {kept} · Excluded {excluded} · Not checked {pending} · Could not verify {unavailable}",
             f"已看到 {len(rows)} 个候选 · 保留 {kept} · 排除 {excluded} · 未核验 {pending} · 未能核验 {unavailable}",
         ))
+        if queued := counts["queued"]:
+            st.caption(tr(f"Verified and queued for a later batch: {queued}", f"已核验、待下一轮收录：{queued} 条"))
         if capped:
             st.caption(tr(
                 "Queue position indicates review order. Increase the per-run result limit to review more candidates.",
@@ -776,13 +859,16 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
     storage_key = f"last-{section}"
     trace_key = f"trace-{section}"
     request_key = f"request-{section}"
-    retry_key = f"retry-with-history-{section}"
+    retry_key = "continue-content-queue" if section == "content" else "retry-with-history-business"
     archive_notice_key = f"archive-notice-{section}"
+    previous = st.session_state.get(storage_key)
     if st.session_state.pop(retry_key, False) and (prior := st.session_state.get(request_key)):
-        submitted = ({**prior, "only_new": False}, False)
+        if section == "content" and previous and (queued := previous.stats.get("queued_content")):
+            submitted = ({**prior, "only_new": True, "limit": min(prior["limit"], queued)}, False)
+        elif section == "business":
+            submitted = ({**prior, "only_new": False}, False)
     result_area = st.container()
     with st.container():
-        previous = st.session_state.get(storage_key)
         mock_mode = submitted[1] if submitted else previous.is_mock if previous else None
         show_workflow(section, tr, mock=mock_mode)
         timeline = st.empty()
@@ -835,6 +921,10 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
                     show_candidate_table(events, tr, result)
             if result.output_dir and result._manifest:
                 display_result(Path(result.output_dir), result._manifest, result.stats, tr)
+                if section == "content" and result.stats.get("queued_content"):
+                    st.button(tr("Continue with saved results", "继续收录已核验结果"),
+                              key=f"continue-content-{result.job_id}",
+                              on_click=st.session_state.__setitem__, args=(retry_key, True))
                 if section == "business" and not result.is_mock and result.stats.get("discovery_outcome") == "no_new_results":
                     def include_history():
                         st.session_state[retry_key] = True
@@ -863,17 +953,18 @@ def research_register(manager, tr, output_dir, archive):
                            horizontal=True, key="register-record-type", format_func=record_types.__getitem__,
                            on_change=save_record_type)
     try:
-        roots = (output_dir or manager.settings().output_dir,)
+        number_root = output_dir or manager.settings().output_dir
     except ValueError:
         st.info(tr("Set a valid output directory in API Configuration to view saved records.",
                    "请在「API 密钥配置」核对输出目录，才能查看累计记录。"))
         return
+    roots = (number_root,)
     if archive:
         roots = (output_dir / "private-content", *roots, archive.output_dir)
     elif output_dir and os.environ.get("X2_DEALER_ARCHIVE_REPO"):
         st.caption(tr("Open the private archive from the sidebar to see its saved history.",
                       "在侧栏打开私有检索档案，即可查看已保存的历史。"))
-    (display_dealer_book if record_type == "business" else display_content_book)(roots, tr)
+    (display_dealer_book if record_type == "business" else display_content_book)(roots, tr, number_root)
 
 
 @st.fragment

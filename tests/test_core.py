@@ -127,7 +127,7 @@ def test_gemini_actual_sdk_wire_request(monkeypatch):
     assert caught.value.detail.code == "authorization"
     body = json.loads(route.calls.last.request.content)
     assert body["input"][0]["content"][1]["type"] == "video"
-    assert body["generation_config"]["max_output_tokens"] == 4096
+    assert body["generation_config"]["max_output_tokens"] == 8192
 
 
 @respx.mock

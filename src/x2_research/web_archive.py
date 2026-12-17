@@ -124,7 +124,7 @@ def select_archive(session_dir, tr):
             browser_command("")
             for name in ("dealer-archive-token", "dealer-archive-imported", "last-business", "trace-business",
                          "request-business", "retry-with-history-business", "last-content", "trace-content",
-                         "request-content", "archive-notice-business", "archive-notice-content"):
+                         "request-content", "continue-content-queue", "archive-notice-business", "archive-notice-content"):
                 st.session_state.pop(name, None)
             st.rerun()
         return archive

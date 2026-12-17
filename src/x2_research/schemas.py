@@ -53,7 +53,7 @@ class ContentRequest(RequestBase):
     platform: Platform = "youtube"
     days: Literal[7, 30, 90] = 30
     content_type: ContentFilter = "all"
-    analyze_top: int = Field(default=3, ge=0, le=5)
+    analyze_top: int = Field(default=3, ge=0, le=25)
 
 
 ResearchRequest: TypeAlias = Annotated[BusinessRequest | ContentRequest, Field(discriminator="task_type")]
@@ -184,6 +184,7 @@ class ResearchResult(Model):
     _dealer_activity: list[DealerActivity] = PrivateAttr(default_factory=list)
     _dealer_observations: list[DealerObservation] = PrivateAttr(default_factory=list)
     _content_observations: list[ContentObservation] = PrivateAttr(default_factory=list)
+    _content_queue: list[Content] = PrivateAttr(default_factory=list)
     _trace: list[ResearchTraceEntry] = PrivateAttr(default_factory=list)
 
     @property

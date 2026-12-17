@@ -39,6 +39,12 @@ def export(root: Path, request, result):
         briefs = BriefResult(**brief_data, items=result._briefs)
         write_json(directory / "briefs.json", briefs.model_dump(mode="json"))
         names.append("briefs.json")
+        if result._content_queue:
+            write_json(directory / "content_queue.json", {
+                "job_id": str(result.job_id),
+                "items": [item.model_dump(mode="json") for item in result._content_queue],
+            })
+            names.append("content_queue.json")
     elif result.items and not result.is_mock:
         write_json(directory / "dealer_activity.json", {
             "job_id": str(result.job_id),

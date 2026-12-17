@@ -137,7 +137,7 @@
         },
         "analyze_top": {
           "default": 3,
-          "maximum": 5,
+          "maximum": 25,
           "minimum": 0,
           "title": "Analyze Top",
           "type": "integer"

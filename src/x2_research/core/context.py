@@ -34,6 +34,7 @@ class ResearchContext:
         self.hunter = Hunter(self.http, settings.keys["hunter"])
         self.youtube = YouTube(self.http, settings.keys["youtube"], self.stats)
         self.items = []
+        self.content_queue = []
         self.briefs = []
         self.dealer_activity = []
         self.candidates = candidates

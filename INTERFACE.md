@@ -19,7 +19,7 @@ Python 3.11+。Windows 解压运行 `01_INSTALL.bat` 和 `02_CONFIG.bat`，也�
 | `topic`, `platform` | Content，`FPV drone`，`youtube/web/all` |
 | `days` | Content，7/30/90 天，默认 30 |
 | `content_type` | Content，`all/long_video/short_video/article/discussion` |
-| `analyze_top` | Content，默认 3，上限 5，可设 0 |
+| `analyze_top` | Content，默认 3，上限 25，可设 0。网页界面默认 10 |
 
 ```json
 {"task_type":"business","country":"JP","limit":2}

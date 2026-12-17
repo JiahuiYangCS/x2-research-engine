@@ -91,6 +91,43 @@ def test_live_youtube_continuation_checks_date_and_skips_previous_before_detail(
     assert second.stats["skipped_seen"] == 1
 
 
+@respx.mock
+def test_verified_content_overflow_is_delivered_next_without_searching_again(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "fictional-tavily-fixture")
+    monkeypatch.setenv("GEMINI_API_KEY", "fictional-gemini-fixture")
+    recent = (utcnow() - timedelta(days=2)).date().isoformat()
+    urls = ["https://article.example/first", "https://article.example/second"]
+    search = respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": url, "title": url.rsplit("/", 1)[-1]} for url in urls],
+    }))
+    extract = respx.post("https://api.tavily.com/extract").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": url, "raw_content": f"Published {recent}. FPV article."} for url in urls],
+    }))
+    monkeypatch.setattr(Gemini, "structured", lambda self, text, prompt, model: model(
+        relevant=True, content_type="article", published_at=recent, date_evidence=f"Published {recent}",
+        summary=f"Summary for {json.loads(text)['title']}",
+    ))
+    request = ContentRequest(platform="web", limit=1, only_new=True, analyze_top=0)
+    first = run_research(request)
+    assert [item.url for item in first.items] == urls[:1]
+    assert first.stats["queued_content"] == 1
+    saved = json.loads((Path(first.output_dir) / "content_queue.json").read_text(encoding="utf-8"))["items"]
+    assert [item["url"] for item in saved] == urls[1:]
+    assert saved[0]["description"] == "Summary for second"
+
+    api_counts = search.call_count, extract.call_count
+    second = run_research(request)
+    assert [item.url for item in second.items] == urls[1:]
+    assert second.items[0].description == "Summary for second"
+    assert second.stats["reused_queued_content"] == 1 and second.stats["queued_content"] == 0
+    assert (search.call_count, extract.call_count) == api_counts
+    assert "content_queue.json" not in second._manifest.files
+
+    third = run_research(request)
+    assert third.items == [] and third.stats["discovery_outcome"] == "no_new_results"
+    assert extract.call_count == api_counts[1]
+
+
 
 @respx.mock
 def test_live_business_rotates_queries_and_avoids_extracting_seen_domains(monkeypatch):

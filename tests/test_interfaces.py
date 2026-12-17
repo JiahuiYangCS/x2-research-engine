@@ -182,7 +182,7 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected():
                                          "黄色 · 搜到但未收录", "黄色 · 搜到但未收录"]
     assert list(data.value["name"]) == ["New FPV", "Earlier FPV", "US FPV", "invalid.example", "pending.example"]
     assert list(data.value["number"]) == [1, 2, 3, 4, 5]
-    assert data.value["record_id"].nunique() == 5
+    assert set(data.value["record_id"]) == {"D0001", "D0002", "D0003", "D0004", "D0005"}
     assert data.value["link"].str.startswith("https://").all()
     styles = data.proto.arrow_data.styler.styles
     for index, color in enumerate(("#dcfce7", "#dbeafe", "#dbeafe", "#fef3c7")):
@@ -197,6 +197,12 @@ def test_saved_dealer_archive_labels_new_previous_and_rejected():
     assert app.dataframe[0].value["name"].tolist() in (["New FPV"], ["Earlier FPV"], ["US FPV"])
     assert app.multiselect(key="dealer-book-countries").value == ["US"]
     assert app.dataframe[-1].value["name"].tolist() == ["US FPV"]
+    save("backfill", "Imported FPV", now - timedelta(days=3), country="US")
+    reopened = AppTest.from_file(str(ROOT / "app.py")).run()
+    assert not reopened.exception
+    numbers = reopened.dataframe[0].value.set_index("name")["record_id"]
+    assert numbers["US FPV"] == us_id
+    assert numbers["Imported FPV"] == "D0006"
 
 
 def test_content_register_filters_and_archives_web_records(tmp_path):
@@ -204,7 +210,7 @@ def test_content_register_filters_and_archives_web_records(tmp_path):
 
     from x2_research.core.export import export
     from x2_research.dealer_archive import import_local_research
-    from x2_research.schemas import Content, ContentObservation, ContentRequest, ContentResult, utcnow
+    from x2_research.schemas import Blueprint, Content, ContentObservation, ContentRequest, ContentResult, Moment, utcnow
 
     now = utcnow()
     output = ConfigManager().settings().output_dir
@@ -213,9 +219,14 @@ def test_content_register_filters_and_archives_web_records(tmp_path):
                        url=url, topic="FPV", collected_at=now, source_urls=[url])
 
     youtube = item("A video", "https://www.youtube.com/watch?v=video", "youtube", "long_video")
+    youtube.analysis_status = "video_analyzed"
     web = item("An article", "https://source.example/", "web", "article")
+    web.description = "The article explains how to choose a first FPV kit."
     result = ContentResult(job_id=uuid4(), task_type="content", status="success", collected_at=now,
                            items=[youtube, web], stats={"result_count": 2})
+    result._briefs = [Blueprint(content_id=youtube.content_id, url=youtube.url, topic="FPV",
+                                analysis_status="video_analyzed", audio_style="Drums and rotor noise",
+                                key_moments=[Moment(timestamp="00:01", observation="Close-up of a rotor.")])]
     result._content_observations = [ContentObservation(url="https://candidate.example/", label="Candidate",
                                                         observed_at=now, outcome="pending", reason="candidate_limit")]
     export(output, ContentRequest(platform="all", topic="FPV"), result)
@@ -229,9 +240,14 @@ def test_content_register_filters_and_archives_web_records(tmp_path):
     assert not app.exception
     assert app.radio(key="register-record-type").value == "content"
     assert app.dataframe[0].value["name"].tolist() == ["A video", "An article", "Candidate"]
+    assert app.dataframe[0].value["record_id"].tolist() == ["C0001", "C0002", "C0003"]
+    assert "Drums and rotor noise" in [entry.value for entry in app.text]
+    assert "00:01\nClose-up of a rotor." in [entry.value for entry in app.text]
     app.multiselect(key="content-book-platforms").set_value(["web"]).run()
+    assert web.description in [entry.value for entry in app.text]
     app.multiselect(key="content-book-status").set_value(["invalid"]).run()
     assert app.dataframe[0].value["name"].tolist() == ["Candidate"]
+    assert app.dataframe[0].value["record_id"].tolist() == ["C0003"]
     assert "核验名额" in app.dataframe[0].value["reason"].iloc[0]
 
 
