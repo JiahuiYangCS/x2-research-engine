@@ -1,24 +1,22 @@
 """Optional Streamlit interface. The core package remains independent."""
 import json
 import os
-import re
 from collections import Counter
-from datetime import timedelta
 from pathlib import Path
 from subprocess import SubprocessError
 from time import monotonic
-from uuid import uuid4
 
 import streamlit as st
 from pandas import DataFrame
 from pydantic import ValidationError
 
+from .archive_transfer import CONTENT_RETENTION, import_recent_content
 from .config import KEY_NAMES, app_root
 from .config_manager import ConfigManager
 from .content_book import content_book, content_platform
 from .core.clean import normalize_url
 from .countries import MARKETS, market_label
-from .dealer_archive import ArchiveError, import_local_research
+from .dealer_archive import ArchiveError, DealerArchive
 from .dealer_book import dealer_book
 from .engine import run_research
 from .record_numbers import record_numbers
@@ -28,7 +26,6 @@ from .schemas import (
     DealerResult, Manifest, utcnow,
 )
 from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
-from .web_archive import select_archive
 
 BUSINESS_TYPES = {
     "all": ("All types", "所有类型"), "dealer": ("Dealer", "经销商"),
@@ -431,9 +428,9 @@ def display_content_book(roots, tr, number_root):
     numbers = record_numbers(number_root, "C", (entry.record_id for entry in entries))
     labels = register_labels(tr)
     st.subheader(tr("Content records", "累计内容记录"))
-    st.caption(tr("Filter by the source platform, content type, topic or status. YouTube results are shown from this tab's recent searches.",
-                  "可按平台、内容类型、主题和状态筛选。YouTube 显示此标签页的近期检索记录。"))
-    cutoff = utcnow().date() - timedelta(days=30)
+    st.caption(tr("Filter by platform, content type, topic or status. YouTube records cover the most recent 30 days.",
+                  "可按平台、内容类型、主题和状态筛选。YouTube 显示最近 30 天的检索记录。"))
+    cutoff = utcnow() - CONTENT_RETENTION
     rows = []
     by_record = {}
     type_labels = {**CONTENT_TYPES, "video": ("Video", "视频"),
@@ -443,7 +440,7 @@ def display_content_book(roots, tr, number_root):
         item = entry.content
         platform = item.platform if item else content_platform(entry.url)
         stamp = item.collected_at if item else entry.candidate.observed_at
-        if platform == "youtube" and stamp.date() <= cutoff:
+        if platform == "youtube" and stamp <= cutoff:
             continue
         kind = item.content_type if item else "unknown"
         category = "invalid" if item is None else "new" if entry.first_job_id == latest_job_id else "old"
@@ -796,7 +793,7 @@ def show_candidate_table(events, tr, result=None):
         })
 
 
-def run_with_progress(data, settings, mock, output_dir, tr, chinese, observe):
+def run_with_progress(data, settings, mock, output_dir, tr, chinese, observe, *, archive_dir=None):
     events = {}
     with st.status(tr("Running research", "正在检索"), expanded=True) as state:
         started = monotonic()
@@ -816,7 +813,7 @@ def run_with_progress(data, settings, mock, output_dir, tr, chinese, observe):
                     show_candidate_table(events, tr)
             st.write(localized_progress(message, chinese))
 
-        result = run_research(data, mock=mock, config=settings.path, output_dir=output_dir,
+        result = run_research(data, mock=mock, config=settings.path, output_dir=output_dir, archive_dir=archive_dir,
                               progress=show_step, candidates=lambda event: events.update({event.key: event}),
                               trace=observe)
         if events:
@@ -855,6 +852,8 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
             "此页面可检索演示数据。实查需要为当前运行环境配置 API Key。",
         ))
     modes = ("live",) if live_only else ("mock", "live") if live_available else ("mock",)
+    if archive:
+        st.caption(tr("Live searches and their results appear in the public archive.", "实查任务和结果会显示在公开档案中。"))
     submitted = research_form(section, tr, chinese, modes=modes, live_default=live_default and not live_only)
     storage_key = f"last-{section}"
     trace_key = f"trace-{section}"
@@ -887,20 +886,14 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
             st.session_state.pop(archive_notice_key, None)
             data, mock = submitted
             try:
-                if archive:
-                    try:
-                        archive.refresh()
-                    except ArchiveError:
-                        st.warning(tr("Archive refresh failed. Using history already loaded in this session.",
-                                      "暂时无法刷新云档案，本轮先使用当前会话已加载的历史。"))
                 st.session_state[storage_key], st.session_state[trace_key] = run_with_progress(
                     data, settings, mock, output_dir, tr, chinese, observe,
+                    archive_dir=archive.output_dir if archive else None,
                 )
                 st.session_state[request_key] = data
                 if archive and st.session_state[storage_key]._manifest:
                     try:
-                        if section == "business" or import_local_research(output_dir, archive.output_dir):
-                            archive.publish()
+                        if archive.synchronize(output_dir):
                             st.session_state[archive_notice_key] = "saved"
                     except (ArchiveError, OSError):
                         st.session_state[archive_notice_key] = "failed"
@@ -912,10 +905,10 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
         if result is not None and (not live_only or not result.is_mock):
             notice = st.session_state.get(archive_notice_key)
             if notice == "saved":
-                st.caption(tr("Saved to the private research archive.", "本轮可长期保存的结果已写入私有档案。"))
+                st.caption(tr("Saved to the public research archive.", "本轮可长期保存的结果已写入公开档案。"))
             elif notice == "failed":
-                st.warning(tr("Archive save failed. Download the results or retry from the sidebar.",
-                              "本轮暂未保存到云档案。可以先下载结果，或从侧栏重试同步。"))
+                st.warning(tr("Could not sync the archive yet. The current results are available to download.",
+                              "云档案暂未同步，本轮结果仍可下载。"))
             if not submitted and (events := st.session_state.get(trace_key)):
                 with st.expander(tr("Candidates from the last search", "上次检索的候选过程")):
                     show_candidate_table(events, tr, result)
@@ -960,10 +953,7 @@ def research_register(manager, tr, output_dir, archive):
         return
     roots = (number_root,)
     if archive:
-        roots = (output_dir / "private-content", *roots, archive.output_dir)
-    elif output_dir and os.environ.get("X2_DEALER_ARCHIVE_REPO"):
-        st.caption(tr("Open the private archive from the sidebar to see its saved history.",
-                      "在侧栏打开私有检索档案，即可查看已保存的历史。"))
+        roots = (*roots, archive.output_dir)
     (display_dealer_book if record_type == "business" else display_content_book)(roots, tr, number_root)
 
 
@@ -983,7 +973,7 @@ def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
         records = manifests(output_dir or manager.settings().output_dir)
         if archive:
             by_job = {manifest.job_id: (directory, manifest) for directory, manifest in manifests(archive.output_dir)}
-            for directory, manifest in records + manifests(output_dir / "private-content"):
+            for directory, manifest in records:
                 by_job[manifest.job_id] = (directory, manifest)
             records = list(by_job.values())
             records.sort(key=result_timestamp, reverse=True)
@@ -1001,10 +991,7 @@ def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
         show_workflow(manifest.task_type, tr, mock=manifest.is_mock)
         show_timeline(read_trace(directory, manifest), tr, lambda message: localized_progress(message, chinese))
     else:
-        selected_output = output_dir
-        if archive:
-            selected_output = archive.output_dir if section == "business" else output_dir / "private-content"
-        if run_form(section, manager, tr, chinese, live_only=live_only, output_dir=selected_output, archive=archive):
+        if run_form(section, manager, tr, chinese, live_only=live_only, output_dir=output_dir, archive=archive):
             st.rerun()
 
 
@@ -1021,13 +1008,24 @@ def main():
     output_dir = None
     archive = None
     if live_only:
-        if "live-output-session" not in st.session_state:
-            st.session_state["live-output-session"] = uuid4().hex
-        browser = st.session_state.get("archive-browser", {}).get("access") or {}
-        session = browser.get("session")
-        if not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{32}", session):
-            session = st.session_state["live-output-session"]
-        output_dir = manager.settings().output_dir / "sessions" / session
-        archive = select_archive(output_dir, tr)
+        root = manager.settings().output_dir
+        output_dir = root / "public-research"
+        repository = os.environ.get("X2_DEALER_ARCHIVE_REPO")
+        key = os.environ.get("X2_DEALER_ARCHIVE_SSH_KEY")
+        if repository and key:
+            archive = DealerArchive(root / "research-archive", repository, key)
+            try:
+                archive.open()
+            except (ArchiveError, OSError):
+                st.warning(tr("The saved cloud archive is temporarily unavailable.", "云历史档案暂时无法读取。"))
+                archive = None
+            if st.query_params.get("import-recent-content") == "1":
+                uploaded = st.file_uploader(tr("Signed recent content transfer", "近期内容迁移包"), type="json")
+                if uploaded and st.button(tr("Import signed research", "导入已签名记录")):
+                    try:
+                        imported = import_recent_content(uploaded.getvalue(), output_dir, key)
+                        st.success(tr(f"Imported {imported} jobs.", f"已导入 {imported} 个任务。"))
+                    except (KeyError, OSError, ValueError):
+                        st.error(tr("The research transfer could not be imported.", "无法导入该迁移包。"))
     research_workspace(manager, tr, chinese, live_only, output_dir, archive)
     research_register(manager, tr, output_dir, archive)

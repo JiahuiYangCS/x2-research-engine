@@ -1,5 +1,3 @@
-import hashlib
-import hmac
 import os
 import re
 import shlex
@@ -12,6 +10,7 @@ from .config_manager import restrict_file
 from .content_book import content_platform
 from .core.clean import normalize_url
 from .core.export import export
+from .core.locking import file_lock
 from .results import artifact, manifests, read_optional_items
 from .schemas import BusinessRequest, Content, ContentObservation, ContentRequest, ContentResult, DealerResult
 
@@ -69,16 +68,16 @@ class DealerArchive:
             checkout = Path(folder) / "checkout"
             if self._git("clone", "--branch", "main", f"x2-archive:{self.repository}.git", str(checkout),
                          cwd=self.workspace.parent):
-                raise ArchiveError("The private archive could not be opened.")
+                raise ArchiveError("The archive could not be opened.")
             try:
                 checkout.rename(self.workspace)
             except OSError:
                 if not (self.workspace / ".git").is_dir():
-                    raise ArchiveError("The private archive could not be opened.") from None
+                    raise ArchiveError("The archive could not be opened.") from None
 
     def refresh(self):
         if self._git("pull", "--rebase", "origin", "main"):
-            raise ArchiveError("The private archive could not be refreshed.")
+            raise ArchiveError("The archive could not be refreshed.")
 
     def publish(self):
         if self._git("add", "--", "jobs"):
@@ -96,10 +95,17 @@ class DealerArchive:
         raise ArchiveError("The archive was not saved remotely.")
 
 
-def archive_access_matches(code: str, expected_hash: str) -> bool:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", code):
-        return False
-    return hmac.compare_digest(hashlib.sha256(code.encode("ascii")).hexdigest(), expected_hash)
+    def synchronize(self, source=None):
+        self.workspace.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(self.workspace.with_suffix(".lock")):
+            self.open()
+            if source is None:
+                self.refresh()
+                return 0
+            imported = import_local_research(source, self.output_dir)
+            if self.output_dir.is_dir():
+                self.publish()
+            return imported
 
 
 def import_local_research(source: Path, destination: Path) -> int:

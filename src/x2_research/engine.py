@@ -18,7 +18,8 @@ from .schemas import (
 from .workflows import business, content, mock as demo
 
 
-def run_research(request, *, output_dir=None, mock=False, config=None, progress=None, candidates=None, trace=None):
+def run_research(request, *, output_dir=None, mock=False, config=None, progress=None, candidates=None, trace=None,
+                 archive_dir=None):
     """Validate a request, run one bounded job and export its records."""
     request = REQUEST.validate_python(request)
     timeline = ResearchTrace(observer=trace)
@@ -29,10 +30,10 @@ def run_research(request, *, output_dir=None, mock=False, config=None, progress=
             progress(message)
 
     with ExitStack() as stack:
-        return _execute(request, output_dir, mock, config, notify, stack, candidates, timeline)
+        return _execute(request, output_dir, mock, config, notify, stack, candidates, timeline, archive_dir)
 
 
-def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline):
+def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline, archive_dir):
     stamp = utcnow()
     notes, items, briefs, dealer_activity = [], [], [], []
     stats = {"requested_count": req.limit}
@@ -45,7 +46,7 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline)
         if req.only_new or (req.task_type == "business" and not mock):
             stack.enter_context(collection_lock(settings.output_dir, req, mock))
             notify("Checking previous output bundles" if req.only_new else "Loading verified businesses from saved jobs")
-            history = load_history(settings.output_dir, req, mock, stamp)
+            history = load_history(settings.output_dir, req, mock, stamp, archive_dir=archive_dir)
             notify(f"Previous completed tasks in this scope: {history.previous_runs}")
         if mock:
             items, briefs = demo.run(req, stamp, notify, history)

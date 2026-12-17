@@ -59,7 +59,7 @@ class DiscoveryHistory:
         return False
 
 
-def load_history(output_dir, request, mock, now, *, before=None):
+def load_history(output_dir, request, mock, now, *, before=None, archive_dir=None):
     history = DiscoveryHistory()
     scope = collection_scope(request)
     is_business = request.task_type == "business"
@@ -67,7 +67,11 @@ def load_history(output_dir, request, mock, now, *, before=None):
     model = DealerResult if is_business else ContentResult
     youtube_cutoff = now - timedelta(days=30)
     bundles = []
-    for directory, manifest in manifests(output_dir):
+    records = manifests(output_dir)
+    if archive_dir:
+        current_ids = {manifest.job_id for _, manifest in records}
+        records.extend(row for row in manifests(archive_dir) if row[1].job_id not in current_ids)
+    for directory, manifest in records:
         if manifest.task_type != request.task_type or manifest.is_mock != mock or data_file not in manifest.files:
             continue
         # A cancelled run can still have delivered records. A failed run does not advance discovery.

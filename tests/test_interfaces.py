@@ -251,19 +251,46 @@ def test_content_register_filters_and_archives_web_records(tmp_path):
     assert "核验名额" in app.dataframe[0].value["reason"].iloc[0]
 
 
-def test_archive_browser_access_requires_a_valid_unexpired_signature(monkeypatch):
-    from x2_research import web_archive
+def test_public_cloud_archive_loads_without_recovery_code(monkeypatch):
+    from uuid import uuid4
 
-    monkeypatch.setattr(web_archive, "time", lambda: 1800000000)
-    credentials = ("org/archive", "test-signing-secret", "test-recovery-hash")
-    expiry = 1800000300
-    token = f"{expiry}.{web_archive.access_signature(expiry, *credentials)}"
-    assert web_archive.remembered_access(token, *credentials)
-    assert not web_archive.remembered_access(token.replace(str(expiry), str(expiry + 1)), *credentials)
-    assert not web_archive.remembered_access(token, "org/other", *credentials[1:])
-    assert not web_archive.remembered_access(token, *credentials[:2], "changed-recovery-hash")
-    monkeypatch.setattr(web_archive, "time", lambda: expiry)
-    assert not web_archive.remembered_access(token, *credentials)
+    from x2_research.core.export import export
+    from x2_research.dealer_archive import DealerArchive
+    from x2_research.schemas import BusinessRequest, Dealer, DealerResult, utcnow
+
+    monkeypatch.setenv("X2_STREAMLIT_LIVE_ONLY", "1")
+    monkeypatch.setenv("X2_DEALER_ARCHIVE_REPO", "test/archive")
+    monkeypatch.setenv("X2_DEALER_ARCHIVE_SSH_KEY", "test-key")
+    monkeypatch.setattr(DealerArchive, "open", lambda self: None)
+    root = ConfigManager().settings().output_dir / "research-archive" / "jobs"
+    stamp = utcnow()
+    dealer = Dealer(company_id=uuid4(), name="Public FPV supplier", country="JP", website="https://shop.example/",
+                    business_type="dealer", source_urls=["https://shop.example/"], collected_at=stamp)
+    export(root, BusinessRequest(), DealerResult(job_id=uuid4(), task_type="business", status="success",
+                                                 collected_at=stamp, items=[dealer]))
+    app = AppTest.from_file(str(ROOT / "app.py")).run()
+    assert not app.exception
+    assert app.dataframe[0].value["name"].tolist() == [dealer.name]
+    assert not app.sidebar.text_input
+    app.radio(key="section").set_value("results").run()
+    assert app.dataframe[0].value["name"].tolist() == [dealer.name]
+
+
+def test_recent_content_transfer_checks_signature_and_deduplicates(tmp_path):
+    from uuid import uuid4
+
+    from x2_research.archive_transfer import import_recent_content, recent_content_transfer
+    from x2_research.core.export import export
+    from x2_research.schemas import ContentRequest, ContentResult, utcnow
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    export(source, ContentRequest(), ContentResult(job_id=uuid4(), task_type="content", status="success",
+                                                    collected_at=utcnow(), items=[]))
+    transfer = recent_content_transfer(source, "test-key")
+    with pytest.raises(ValueError, match="signature"):
+        import_recent_content(transfer + b" ", destination, "test-key")
+    assert import_recent_content(transfer, destination, "test-key") == 1
+    assert import_recent_content(transfer, destination, "test-key") == 0
 
 
 def test_streamlit_explains_empty_dealer_search_and_can_include_history(monkeypatch, tmp_path):

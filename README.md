@@ -76,7 +76,7 @@ x2-research doctor --json
 
 若部署方已授权公开访客使用 API 额度，可在该应用的 Secrets 顶层另加 `X2_STREAMLIT_LIVE_ONLY = "1"`。应用只提供实查，每个浏览器会话查看、下载及去重使用自己的任务目录。访问者关闭会话后，应自行保留已下载文件。
 
-需要跨设备找回经销商和网页检索历史时，可为实查部署准备单独的私有 GitHub 数据仓库和专用写入部署密钥，并设置 `X2_DEALER_ARCHIVE_REPO`、`X2_DEALER_ARCHIVE_SSH_KEY` 和 `X2_DEALER_ARCHIVE_ACCESS_HASH`。第三项是档案恢复码的 SHA-256。解锁后，实查经销商和网页内容进入私有档案，同一标签页刷新可在 12 小时内恢复访问。YouTube 结果显示在当前标签页的近期记录中，公开访客使用各自的会话目录。
+实查部署用独立的 GitHub 数据仓库长期保存经销商和网页检索历史。在云端 Secrets 设置 `X2_DEALER_ARCHIVE_REPO` 和专用写入密钥 `X2_DEALER_ARCHIVE_SSH_KEY`。档案的访问权限跟随 Streamlit 应用，公开应用的访客都可以浏览累计记录和任务历史。YouTube 结果显示服务实例里最近 30 天的记录。
 
 Streamlit 页底的「累计检索记录」可独立筛选经销商和内容。每行写明颜色、状态、未收录原因和固定记录 ID。经销商 ID 由国家与规范域名生成，内容 ID 由规范链接生成。
 
