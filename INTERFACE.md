@@ -2,7 +2,13 @@
 
 ## 安装与配置
 
-Python 3.11+。Windows 解压运行 `01_INSTALL.bat` 和 `02_CONFIG.bat`，也可 `pip install x2_research_engine-0.3.0-py3-none-any.whl` 并运行 `x2-research config`。密钥从用户目录 `~/.x2-research/.env` 或系统环境读取。经销商及公开网页需要 Tavily 和文本模型（已配 DeepSeek 时优先使用 DeepSeek，否则使用 Gemini），Exa、SearXNG、Brave、Vane 可选用于扩展网页发现，Hunter 用于补充和验证邮箱。YouTube 内容需要 YouTube Data API，文本模型负责语义匹配，Gemini 用于直接视频理解。已有导出数据的同事直接读 JSON，可以跳过安装和密钥配置。
+Python 3.11+。Windows 解压运行 `01_INSTALL.bat` 和 `02_CONFIG.bat`，也可 `pip install x2_research_engine-0.3.1-py3-none-any.whl` 并运行 `x2-research config`。密钥从用户目录 `~/.x2-research/.env` 或系统环境读取。经销商及公开网页需要 Tavily 和文本模型（已配 DeepSeek 时优先使用 DeepSeek，否则使用 Gemini），Exa、SearXNG、Brave、Vane 可选用于扩展网页发现，Hunter 用于补充和验证邮箱。YouTube 内容需要 YouTube Data API，文本模型负责语义匹配，Gemini 用于直接视频理解。已有导出数据的同事直接读 JSON，可以跳过安装和密钥配置。
+
+## 通用问答 search
+
+传入 task_type 为 search 和非空 question（1–1500 字符）。可选 rounds（1–4，默认 3）、max_calls（1–150，默认 45）、use_vane（默认 false）、allowed_domains 和 blocked_domains（每组最多 40 个域名，排除优先）。候选页面在提取前过滤，域名限制不约束第三方搜索服务内部请求。Tavily 和 Exa 至少配置一个，另需 DeepSeek 或 Gemini。接口支持 Python、MCP run_research、CLI search 和 run、Web 联网问答。
+
+独立输出模式见 [search_answer.schema.json](schemas/search_answer.schema.json)。OUTPUT/search/{job_id}/ 下保存 request.json、research_trace.json 和 answer.json。answer 是带编号的回答，items 包含 text 和 citations，citations[].page 从 1 开始，对应 sources[page-1]。sources 含所有读到的去重页面，未引用页不作为答案依据。gaps 是尚未解答的部分。缺少可核验结论时返回 failed 和空答案，有结果但存在缺口或错误时返回 partial。MCP 不返回本地绝对路径。该任务不进入经销商和内容归档。
 
 ## C 版 Sales Agent
 

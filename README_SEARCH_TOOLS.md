@@ -1,11 +1,11 @@
-# Research Agent Sales C · 搜索服务和本地部署
+# Research Engine C · 搜索服务和本地部署
 
 ## 选用哪种服务
 
 | 模块 | 选择与约束 |
 | --- | --- |
-| [Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/extract) | 搜索和批量提取原文。当前网页实查必需 TAVILY_API_KEY。 |
-| [Exa Search](https://exa.ai/docs/reference/search) | EXA_API_KEY 调用 /search，扩大语义召回。旧代码用的是这个接口。[Websets](https://exa.ai/docs/websets/quickstart) 是可独立评测的名单任务产品。 |
+| [Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/extract) | 搜索和批量提取原文。经销商和内容网页实查需要 TAVILY_API_KEY。通用问答也可仅用 Exa 搜索并读取正文。 |
+| [Exa Search](https://exa.ai/docs/reference/search) | EXA_API_KEY 调用 /search，扩大语义召回。通用问答通过 /contents 补读正文。旧代码用的是这个接口。[Websets](https://exa.ai/docs/websets/quickstart) 是可独立评测的名单任务产品。 |
 | [SearXNG](https://docs.searxng.org/dev/search_api.html) | SEARXNG_URL 指向启用 JSON 的实例，覆盖多引擎搜索。上游可能限流，不能保证每个引擎都有结果。 |
 | [Vane](https://github.com/ItzCrazyKns/Vane/blob/master/docs/API/SEARCH.md) | VANE_URL 指向已配置模型的实例。取 /api/providers 和 /api/search 引用，重新读原文。C 智能体每轮只给首条查询调用 Vane，避免为相似词重复生成答案。 |
 | [Brave](https://api-dashboard.search.brave.com/documentation/services/web-search) | BRAVE_API_KEY 可选。独立索引补充长尾官网。适配器已离线测试，本机未配置密钥。 |

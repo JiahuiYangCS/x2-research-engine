@@ -14,6 +14,7 @@ OPERATIONS = {
     ("tavily", "/search"): "tavily_search",
     ("tavily", "/extract"): "tavily_extract",
     ("brave", "/res/v1/web/search"): "brave_search",
+    ("exa", "/contents"): "exa_contents",
     ("exa", "/search"): "exa_search",
     ("searxng", "/search"): "searxng_search",
     ("vane", "/api/providers"): "vane_models",

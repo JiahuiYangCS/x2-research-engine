@@ -46,6 +46,13 @@ def parser(machine=False):
     add("menu")
     run = add("run")
     run.add_argument("input", nargs="?")
+    search = add("search")
+    search.add_argument("question")
+    search.add_argument("--rounds", type=int, default=3)
+    search.add_argument("--max-calls", type=int, default=45)
+    search.add_argument("--use-vane", action="store_true")
+    search.add_argument("--allow", dest="allowed_domains", action="append", default=[])
+    search.add_argument("--block", dest="blocked_domains", action="append", default=[])
     business = add("business")
     business.add_argument("--goal", help="Enable adaptive Sales Agent research")
     business.add_argument("--rounds", default=3, type=int)
@@ -176,6 +183,12 @@ def main(argv=None):
             show(result.payload(local=True), True)
         else:
             print(f"{result.status}: {len(result.items)} records{' (mock)' if result.is_mock else ''}; job {result.job_id}")
+            if result.task_type == "search":
+                print(result.answer)
+                for index, source in enumerate(result.sources, 1):
+                    print(f"[{index}] {source.url}")
+                for gap in result.gaps:
+                    print(f"? {gap}")
             if result.stats.get("discovery_outcome") == "no_new_results":
                 print("No new records were found in this run.")
             if result.output_dir:

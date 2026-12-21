@@ -39,6 +39,7 @@ CONTENT_TYPES = {
 }
 PLATFORMS = {"youtube": ("YouTube", "YouTube"), "web": ("Web", "公开网页"), "all": ("Both", "两者")}
 SECTIONS = {
+    "search": ("Web Q&A", "联网问答"),
     "business": ("Business Research", "经销商检索"), "content": ("Content Research", "内容检索"),
     "config": ("API Configuration", "API 密钥配置"), "results": ("Results and Exports", "结果与导出"),
     "check": ("System Check", "系统检查"), "integrations": ("Integrations", "上下游对接"),
@@ -1076,11 +1077,14 @@ def _research_register(manager, tr, output_dir, archive):
     (display_dealer_book if record_type == "business" else display_content_book)(roots, tr, number_root)
 
 
-@st.fragment
 def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
-    section = st.radio(tr("Section", "功能"), tuple(SECTIONS), format_func=lambda key: tr(*SECTIONS[key]),
+    section = st.radio(tr("Section", "功能"), tuple(SECTIONS),
+                       index=0 if st.query_params.get("mode") == "search" else 1, format_func=lambda key: tr(*SECTIONS[key]),
                        horizontal=True, key="section")
-    if section == "config":
+    if section == "search":
+        from .web_search import panel
+        panel(manager, tr, live_only, output_dir)
+    elif section == "config":
         configuration(manager, tr)
     elif section == "check":
         st.json(manager.status())
@@ -1115,7 +1119,7 @@ def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
 
 
 def main():
-    st.set_page_config(page_title="X2 Research Agent Sales · C", layout="wide")
+    st.set_page_config(page_title="X2 Research Engine C", layout="wide")
     st.html("""<style>
         .st-key-research-terminal {background-color: #142033; border-radius: 0.5rem;}
         .st-key-research-terminal [data-testid="stText"] {font-size: 0.82rem;}
@@ -1128,7 +1132,7 @@ def main():
     def tr(en, zh):
         return zh if chinese else en
 
-    st.title("X2 Research Agent Sales · C")
+    st.title("X2 Research Engine C")
     manager = ConfigManager()
     live_only = os.environ.get("X2_STREAMLIT_LIVE_ONLY") == "1"
     output_dir = None
@@ -1154,4 +1158,5 @@ def main():
                     except (KeyError, OSError, ValueError):
                         st.error(tr("The research transfer could not be imported.", "无法导入该迁移包。"))
     research_workspace(manager, tr, chinese, live_only, output_dir, archive)
-    research_register(manager, tr, output_dir, archive)
+    if st.session_state.get("section") != "search":
+        research_register(manager, tr, output_dir, archive)

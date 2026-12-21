@@ -1,6 +1,14 @@
-# X2 Research Agent Sales · C
+# X2 Research Engine C
 
-[图解与集成手册 PDF](docs/Research-Agent-C.pdf) · [本地搜索服务](README_SEARCH_TOOLS.md) · [示例输入](examples/sales.json)
+[工程手册 PDF](docs/Research-Agent-C.pdf) · [本地搜索服务](README_SEARCH_TOOLS.md) · [示例输入](examples/sales.json)
+
+## 通用联网问答
+
+打开 [联网问答](http://127.0.0.1:8503/?mode=search)，输入问题。无需指定国家、行业或内容平台。配置 DeepSeek 或 Gemini，并至少配置 Tavily、Exa 中的一个。实查消耗 API 额度。离线示例只展示输出格式。
+
+命令行可执行 x2-research run examples/search.json --json 或 x2-research search "比较 Python 浅复制和深复制" --allow docs.python.org --json 。Python 和 MCP 调用 run_research，输入见 [示例](examples/search.json)。调研结果位于 OUTPUT/search/任务编号/answer.json，逐条引文通过 page 从 1 开始关联 sources。完整约定见 [接口文档](INTERFACE.md)。
+
+## 经销商检索
 
 在经销商页面选择目标国家与行业，填写一句话调研目标即启用多轮实查。留空保留原检索流程。配置过原生服务的 Windows 电脑双击 `07_START_AGENT_C.bat`，浏览器打开 http://127.0.0.1:8503 。普通安装仍可按下文使用 04 启动。
 
@@ -42,7 +50,7 @@ x2-research config
 x2-research menu
 ```
 
-核心运行只需 `python -m pip install .`，也可直接安装 `dist/x2_research_engine-0.3.0-py3-none-any.whl`。按锁定版本安装，用 `python -m pip install -r requirements-lock.txt`，然后 `python -m pip install --no-deps .`。Windows PowerShell 可用 `py -3 -m venv .venv`、`& ".\.venv\Scripts\python.exe" -m pip install ".[web]"`，以及 `& ".\.venv\Scripts\x2-research.exe" menu`。
+核心运行只需 `python -m pip install .`，也可直接安装 `dist/x2_research_engine-0.3.1-py3-none-any.whl`。按锁定版本安装，用 `python -m pip install -r requirements-lock.txt`，然后 `python -m pip install --no-deps .`。Windows PowerShell 可用 `py -3 -m venv .venv`、`& ".\.venv\Scripts\python.exe" -m pip install ".[web]"`，以及 `& ".\.venv\Scripts\x2-research.exe" menu`。
 
 ```sh
 x2-research business --country JP --limit 10 --mock

@@ -160,12 +160,6 @@
     "SalesAgent": {
       "additionalProperties": false,
       "properties": {
-        "goal": {
-          "maxLength": 500,
-          "minLength": 1,
-          "title": "Goal",
-          "type": "string"
-        },
         "rounds": {
           "default": 3,
           "maximum": 4,
@@ -195,6 +189,12 @@
           "maxItems": 40,
           "title": "Blocked Domains",
           "type": "array"
+        },
+        "goal": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
         }
       },
       "required": [
@@ -202,12 +202,70 @@
       ],
       "title": "SalesAgent",
       "type": "object"
+    },
+    "SearchRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "rounds": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "title": "Rounds",
+          "type": "integer"
+        },
+        "max_calls": {
+          "default": 45,
+          "maximum": 150,
+          "minimum": 1,
+          "title": "Max Calls",
+          "type": "integer"
+        },
+        "allowed_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 40,
+          "title": "Allowed Domains",
+          "type": "array"
+        },
+        "blocked_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 40,
+          "title": "Blocked Domains",
+          "type": "array"
+        },
+        "task_type": {
+          "const": "search",
+          "default": "search",
+          "title": "Task Type",
+          "type": "string"
+        },
+        "question": {
+          "maxLength": 1500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "use_vane": {
+          "default": false,
+          "title": "Use Vane",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "title": "SearchRequest",
+      "type": "object"
     }
   },
   "discriminator": {
     "mapping": {
       "business": "#/$defs/BusinessRequest",
-      "content": "#/$defs/ContentRequest"
+      "content": "#/$defs/ContentRequest",
+      "search": "#/$defs/SearchRequest"
     },
     "propertyName": "task_type"
   },
@@ -217,6 +275,9 @@
     },
     {
       "$ref": "#/$defs/ContentRequest"
+    },
+    {
+      "$ref": "#/$defs/SearchRequest"
     }
   ]
 }

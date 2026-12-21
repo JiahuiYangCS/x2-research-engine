@@ -26,8 +26,8 @@ exit /b 1
 :dependencies
 ".venv\Scripts\python.exe" -m pip install -r "requirements-lock.txt"
 if errorlevel 1 goto failure
-if exist "dist\x2_research_engine-0.3.0-py3-none-any.whl" (
-    ".venv\Scripts\python.exe" -m pip install --no-deps --force-reinstall "dist\x2_research_engine-0.3.0-py3-none-any.whl"
+if exist "dist\x2_research_engine-0.3.1-py3-none-any.whl" (
+    ".venv\Scripts\python.exe" -m pip install --no-deps --force-reinstall "dist\x2_research_engine-0.3.1-py3-none-any.whl"
 ) else (
     ".venv\Scripts\python.exe" -m pip install --no-deps --force-reinstall .
 )

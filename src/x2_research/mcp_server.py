@@ -4,6 +4,7 @@ import sys
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from .workflows.general import SearchResult
 from .engine import run_research as execute
 from .schemas import Blueprint, BusinessRequest, ContentRequest, Manifest, ResearchRequest, ResearchResult
 
@@ -20,7 +21,7 @@ def create_server(config=None, output_dir=None, port=8765):
     def run(request, mock):
         # Remote responses contain data and bundle filenames, never local absolute paths.
         data = execute(request, mock=mock, config=config, output_dir=output_dir).payload()
-        return ToolResult.model_validate(data)
+        return (SearchResult if request.task_type == "search" else ToolResult).model_validate(data)
 
     @server.tool(annotations=annotations)
     def find_distributors(request: BusinessRequest, mock: bool = False) -> ToolResult:
@@ -33,8 +34,8 @@ def create_server(config=None, output_dir=None, port=8765):
         return run(request, mock)
 
     @server.tool(annotations=annotations)
-    def run_research(request: ResearchRequest, mock: bool = False) -> ToolResult:
-        """Execute a tagged business or content research request. Mock is completely offline."""
+    def run_research(request: ResearchRequest, mock: bool = False) -> ToolResult | SearchResult:
+        """Execute business, content or general web search. For search, supply task_type=search and question. Mock is completely offline."""
         return run(request, mock)
 
     return server

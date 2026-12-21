@@ -33,8 +33,7 @@ class RequestBase(Model):
     only_new: bool = Field(default=False, description="Skip results already exported for this collection.")
 
 
-class SalesAgent(Model):
-    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+class SearchLimits(Model):
     rounds: int = Field(default=3, ge=1, le=4)
     max_calls: int = Field(default=45, ge=1, le=150)
     allowed_domains: list[str] = Field(default_factory=list, max_length=40)
@@ -48,6 +47,16 @@ class SalesAgent(Model):
         if any(not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z0-9-]+", h) for h in hosts):
             raise ValueError("Expected a domain name")
         return hosts
+
+
+class SalesAgent(SearchLimits):
+    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class SearchRequest(SearchLimits):
+    task_type: Literal["search"] = "search"
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+    use_vane: bool = False
 
 
 class BusinessRequest(RequestBase):
@@ -74,7 +83,7 @@ class ContentRequest(RequestBase):
     analyze_top: int = Field(default=3, ge=0, le=25)
 
 
-ResearchRequest: TypeAlias = Annotated[BusinessRequest | ContentRequest, Field(discriminator="task_type")]
+ResearchRequest: TypeAlias = Annotated[BusinessRequest | ContentRequest | SearchRequest, Field(discriminator="task_type")]
 REQUEST = TypeAdapter(ResearchRequest)
 
 

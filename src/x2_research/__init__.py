@@ -1,7 +1,7 @@
 from .engine import research_business, research_content, run_research
-from .schemas import BusinessRequest, ContentRequest, ResearchRequest, ResearchResult
+from .schemas import BusinessRequest, ContentRequest, SearchRequest, ResearchRequest, ResearchResult
 
 __all__ = [
-    "BusinessRequest", "ContentRequest", "ResearchRequest", "ResearchResult",
+    "BusinessRequest", "ContentRequest", "SearchRequest", "ResearchRequest", "ResearchResult",
     "research_business", "research_content", "run_research",
 ]

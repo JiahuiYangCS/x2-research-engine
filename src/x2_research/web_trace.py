@@ -12,6 +12,7 @@ OPERATIONS = {
     "request": ("API request", "API 请求"),
     "tavily_search": ("Search websites · POST /search", "搜索网站 · POST /search"),
     "tavily_extract": ("Read webpage text · POST /extract", "提取网页正文 · POST /extract"),
+    "exa_contents": ("Read pages · POST /contents", "读取正文 · POST /contents"),
     "exa_search": ("Semantic web search · POST /search", "语义网页搜索 · POST /search"),
     "searxng_search": ("Aggregated web search · GET /search", "聚合网页搜索 · GET /search"),
     "brave_search": ("Web search · GET /res/v1/web/search", "网页搜索 · GET /res/v1/web/search"),

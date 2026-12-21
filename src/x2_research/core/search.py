@@ -83,6 +83,7 @@ class ExternalSearch:
         self.provider = provider
         self.connection = connection
         self.models = None
+        self.upstream_unavailable = False
 
     def endpoint(self, path):
         try:
@@ -92,6 +93,11 @@ class ExternalSearch:
         except ValueError:
             raise ProviderError(self.provider, "invalid_configuration", "Configure a valid service base URL.") from None
         return self.connection.rstrip("/") + path
+
+    def contents(self, urls):
+        data = self.http.json("exa", "POST", "https://api.exa.ai/contents",
+                              headers={"x-api-key": self.connection}, json={"urls": urls, "text": True})
+        return Tavily._pages(self.rows(data, "results"), "text")
 
     def vane_models(self):
         if self.models is not None:
@@ -143,6 +149,7 @@ class ExternalSearch:
                 params["time_range"] = {7: "week", 30: "month", 90: "year"}[days]
             data = self.http.json("searxng", "GET", self.endpoint("/search"), params=params)
             pages = Tavily._pages(self.rows(data, "results"), "content")
+            self.upstream_unavailable = bool(not pages and data.get("unresponsive_engines"))
         else:
             dated_query = f"{query} (published within the last {days} days)" if days else query
             payload = {**self.vane_models(), "query": dated_query, "sources": ["web"],

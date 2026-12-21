@@ -94,6 +94,10 @@ class ResearchContext:
                     self.failed_search_services.add(name)
                 self.progress(f"Search service unavailable: {name}")
                 continue
+            if name == "searxng" and getattr(service, "upstream_unavailable", False):
+                self.failed_search_services.add(name)
+                self.stats["searxng_status"] = "upstream_unavailable"
+                self.progress("SearXNG returned no results and reported upstream errors. Skipping remaining calls.")
             self.search_hits[name] += len(pages)
             for page in pages:
                 self.search_sources[page.url].add(name)
@@ -129,6 +133,9 @@ class ResearchContext:
             self.stats.update(text_provider=provider, text_model=name)
         purpose = {"IdentityBatch": "verify company identity and local sales evidence",
                    "SearchPlan": "plan public queries based on remaining gaps",
+                   "Review": "compare page evidence and propose follow-up queries",
+                   "Synthesis": "combine verified evidence into an answer",
+                   "Check": "check claims against matching quotes",
                    "SalesBatch": "verify separate local operation and sales quotes",
                    "Relevance": "classify video title and description relevance",
                    "WebDescription": "verify web relevance, publication date and summarize",

@@ -336,6 +336,12 @@ def test_mcp_stdio_tools_actual_protocol(tmp_path):
                 await session.initialize()
                 tools = await session.list_tools()
                 assert {tool.name for tool in tools.tools} == {"find_distributors", "discover_content", "run_research"}
+                answer = await session.call_tool("run_research", {
+                    "request": {"task_type": "search", "question": "example"}, "mock": True})
+                assert not answer.isError
+                data = answer.structuredContent
+                data = data.get("result", data)
+                assert data["answer"] and data["sources"] and "output_dir" not in data
                 for name, kind in (("find_distributors", "business"), ("discover_content", "content"),
                                    ("run_research", "content")):
                     reply = await session.call_tool(name, {"request": {"task_type": kind, "limit": 1}, "mock": True})

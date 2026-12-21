@@ -118,6 +118,9 @@ class DeepSeek:
                                     headers={"Authorization": f"Bearer {self.settings.keys['deepseek']}"}, json=payload)
             try:
                 return model.model_validate_json(result["choices"][0]["message"]["content"])
-            except (ValidationError, ValueError, TypeError, KeyError, IndexError):
+            except ValidationError as exc:
+                fields = [str(e["loc"]) + " " + e["type"] for e in exc.errors(include_input=False)[:5]]
+                messages[0]["content"] += "\nCorrect JSON validation errors: " + ", ".join(fields)
+            except (ValueError, TypeError, KeyError, IndexError):
                 messages[0]["content"] += "\nReturn a nonempty valid JSON object matching the schema."
         raise ProviderError("deepseek", "invalid_model_output", "DeepSeek returned invalid structured data twice.")

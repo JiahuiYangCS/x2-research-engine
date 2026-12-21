@@ -29,6 +29,10 @@ def run_research(request, *, output_dir=None, mock=False, config=None, progress=
         if progress is not None:
             progress(message)
 
+    if request.task_type == "search":
+        from .workflows.general import execute
+        return execute(request, config, output_dir, mock, notify, timeline)
+
     with ExitStack() as stack:
         return _execute(request, output_dir, mock, config, notify, stack, candidates, timeline, archive_dir)
 
