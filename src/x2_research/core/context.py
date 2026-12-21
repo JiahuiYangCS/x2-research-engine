@@ -129,6 +129,7 @@ class ResearchContext:
                    "WorkedExample": "derive a worked example",
                    "Directory": "extract directory listings",
                    "Check": "check claims against matching quotes",
+                     "QuestionCheck": "check claims against matching quotes",
                    "SalesBatch": "verify separate local operation and sales quotes",
                    "Relevance": "classify video title and description relevance",
                    "WebDescription": "verify web relevance, publication date and summarize",

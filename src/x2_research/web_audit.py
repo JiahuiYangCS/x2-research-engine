@@ -561,6 +561,11 @@ def panel(data, question, label="X2 C", *, live=False):
                   exported_at=utcnow().isoformat(), results=reports)
     names = [label] + (["GPT 6.3" if astra else "对照"] if other else [])
     conclusion, counts = verdict(reports, names)
+    parts, answered = bundle.stats.get("questions_total"), bundle.stats.get("questions_answered")
+    coverage = None
+    if live and type(parts) is int and type(answered) is int and 0 <= answered <= parts and 2 <= parts <= 12:
+        coverage = scorecard.fraction(answered, parts)
+        conclusion = f"{label} {scorecard.coverage_text(coverage)} " + conclusion.replace("本题全部", "已答内容中全部")
     report["conclusion"] = conclusion
     report["counts"] = counts
     if other and score_key in state:
@@ -569,6 +574,10 @@ def panel(data, question, label="X2 C", *, live=False):
     report["quality"] = scorecard.make_card(report, state.get(match_key) if other and not is_dealer_query(q) else None)
     report["quality_rules"] = scorecard.RULES
     report["quality"]["gaps"] = len(data.get("gaps") or [])
+    if coverage:
+        report["quality"]["question_coverage"] = coverage
+        report["question_items"] = bundle.stats.get("question_items", {})
+        report["open_questions"] = data.get("gaps") or []
     requested, found = bundle.stats.get("requested_businesses"), bundle.stats.get("distinct_businesses")
     if live and type(requested) is int and type(found) is int and requested > 0:
         report["quality"]["business_count"] = scorecard.fraction(found, requested)

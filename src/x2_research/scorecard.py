@@ -7,6 +7,7 @@ RULES = """X2 搜索质量评分 v1（内部试行）
 总分 = 同时切题且有证据支持的条数 ÷ 全部条数 × 100。待核项暂不得分，不计为错误。
 精准度 = 切题条数 ÷ 已判相关性的条数。可靠度用证据支持率表示，即获支持条数 ÷ 全部条数。
 未能判定任何事实时暂不评分。问答按句或分号、名单按记录统计，不评估整个市场。
+问题覆盖率 = 能对应到独立、有引文答案的问句数 ÷ 本轮明确的问句数。仅统计以问号分隔的 2 到 12 个问题，单列展示。已答内容的得分不包含漏答项。
 名单相似度 = 命中的对照商家 ÷ 对照商家总数。普通问答按对照条目计算，仅全部对应要点一致才算命中。
 相似度独立显示，不计入总分。网页支持不保证事实无误，结果仅供本题复核。"""
 
@@ -69,7 +70,14 @@ def lines(card, names):
         result.append(f"{card['unit']}相似度 {percent(card['similarity'])}")
     if card.get("business_count"):
         result.append(business_count_text(card["business_count"]))
+    if card.get("question_coverage"):
+        result.append(coverage_text(card["question_coverage"]))
     return result
+
+
+def coverage_text(pair):
+    note = "请查看尚未核实的问题。" if pair["hits"] < pair["total"] else "各问均有对应回答。"
+    return f"问题覆盖率 {percent(pair)} · 已答 {pair['hits']}/{pair['total']} 问。{note}"
 
 
 def business_count_text(count):
@@ -90,6 +98,7 @@ STYLE = """<style>
 .x2q .total .track{background:#675bc2}.x2q .total .fill{background:#c4bfff}
 .x2q .foot{padding:13px 20px;font-size:14px;line-height:1.7}
 .x2q .other{padding:10px 20px;background:#e7eff4;font-size:14px}
+.x2q .incomplete{padding:12px 20px;background:#fff1d7;color:#854200;font-size:15px;font-weight:650}
 @media(max-width:800px){.x2q .grid{grid-template-columns:1fr 1fr}.x2q .cell{padding:12px}}
 </style>"""
 
@@ -106,9 +115,15 @@ def html(card, names, stamp, saved=False):
                 f'<div class="sub">{escape(detail)}</div></div>')
     title = "上次核验" if saved else "本次核验"
     score = s["score"]
+    parts = card.get("question_coverage")
+    banner = ""
+    if parts:
+        css = "incomplete" if parts["hits"] < parts["total"] else "other"
+        banner = f'<div class="{css}">{escape(coverage_text(parts))}</div>'
     output = [STYLE, '<section class="x2q"><div class="head"><b>搜索质量 · '+escape(names[0])+
-              '</b><span class="sub">'+title+"　"+escape(stamp[:16].replace("T"," "))+' UTC</span></div><div class="grid">',
-              cell("综合得分", "暂不评分" if score is None else f"{score:g} 分",
+              '</b><span class="sub">'+title+"　"+escape(stamp[:16].replace("T"," "))+' UTC</span></div>',
+              banner, '<div class="grid">',
+              cell("已答内容得分" if parts else "综合得分", "暂不评分" if score is None else f"{score:g} 分",
                    f"切题且有据 {s['usable']} / {s['total']} 条" if score is not None else "缺少可判定的结果",score,True)]
     for field, label, note in [("precision","切题率","相关"), ("reliability","证据支持率","有原文支持")]:
         pair = s[field]

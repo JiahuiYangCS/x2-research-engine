@@ -163,7 +163,8 @@ def _node(kind, entry, current, routed):
         fields = action.split(" | ", 3)
         purpose = fields[2] if len(fields) > 2 else ""
         return {"SearchPlan": "plan" if kind == "search" else "wide", "Review": "extract",
-                "Directory": "directory" if kind == "search" else "extract", "BusinessReview": "extract", "Check": "check",
+                "Directory": "directory" if kind == "search" else "extract", "BusinessReview": "extract",
+                "Check": "check", "QuestionCheck": "check",
                 "WorkedExample": "extract", "AnswerSelection": "output",
                 "Relevance": "content", "WebDescription": "content", "VideoDescription": "analyze",
                 "IdentityBatch": "business", "SalesBatch": "business"}.get(purpose, current)

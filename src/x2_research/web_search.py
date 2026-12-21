@@ -164,6 +164,10 @@ def _answer(turn, job, tr):
     subtitle = tr(f"Read {count} pages", f"已读取 {count} 个网页")
     if result.status == "partial":
         subtitle += tr(" · Partial answer", " · 部分结果")
+    if "questions_total" in result.stats:
+        offered = result.stats["questions_answered"]
+        total = result.stats["questions_total"]
+        subtitle += tr(f" · Answered {offered}/{total} questions", f" · 已答 {offered}/{total} 问")
     if "distinct_businesses" in result.stats:
         found = result.stats["distinct_businesses"]
         goal = result.stats.get("requested_businesses")
