@@ -1,7 +1,0 @@
-{
-  "task_type": "search",
-  "question": "Python 的浅复制和深层复制有什么区别？用嵌套列表说明修改内部元素的影响，并引用 Python 官方文档。",
-  "allowed_domains": ["docs.python.org"],
-  "rounds": 2,
-  "max_calls": 24
-}

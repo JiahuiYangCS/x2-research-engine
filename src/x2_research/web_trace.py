@@ -39,6 +39,40 @@ STATUSES = {
 TRACE_ENTRIES = TypeAdapter(list[ResearchTraceEntry])
 
 
+def show_usage(stats, tr):
+    """Display each service's own units, without extrapolating a combined bill."""
+    if "http_calls" not in stats:
+        return
+    calls = stats["http_calls"]
+    parts = [tr(f"{calls} requests incl. retries", f"{calls} 次请求（含重试）")]
+    if "elapsed_ms" in stats:
+        parts.append(f"{stats['elapsed_ms']/1000:.1f} s")
+    if (n := stats.get("max_parallel", 0)) > 1:
+        parts.append(tr(f"Up to {n} parallel sources", f"最多 {n} 路并行"))
+    st.write(" · ".join(parts))
+    if "search_urls" in stats:
+        urls, read = stats["search_urls"], stats.get("read_urls", 0)
+        parts = [tr(f"{urls} distinct URLs", f"去重后 {urls} 个网址"),
+                 tr(f"{read} pages read", f"读到 {read} 页正文")]
+        if "cited_domains" in stats:
+            sites = stats["cited_domains"]
+            parts.append(tr(f"{sites} sites cited", f"引用 {sites} 个网站"))
+        st.caption(" · ".join(parts))
+    usage = stats.get("reported_usage", {})
+    labels = {"tavily_credits": "Tavily credits", "exa_micro_usd": "Exa USD",
+              "deepseek_input_tokens": tr("DeepSeek input tokens", "DeepSeek 输入 token"),
+              "deepseek_output_tokens": tr("DeepSeek output tokens", "DeepSeek 输出 token")}
+    items = []
+    for key, label in labels.items():
+        if key in usage:
+            amount = usage[key]
+            value = f"{amount/1_000_000:.6f}".rstrip("0").rstrip(".") if key == "exa_micro_usd" else f"{amount:,}"
+            items.append(f"{label} {value}")
+    if items:
+        st.caption(" · ".join(items))
+        st.caption(tr("Only reported usage is shown. Billing may differ.", "仅汇总服务商返回的用量，费用以账单为准。"))
+
+
 def show_workflow(task_type, tr, *, mock=None, text_provider=None):
     st.subheader(tr("Research flow and tool calls", "程序步骤与 API 调用"))
     model_name = PROVIDER_LABELS.get(text_provider, tr("Text model", "文本模型"))
@@ -53,7 +87,7 @@ def show_workflow(task_type, tr, *, mock=None, text_provider=None):
     if task_type == "business":
         stages = (
             setup,
-            ("Tavily / Exa / SearXNG / Vane / Brave", tr("Find candidate sites with configured services, then extract public pages with Tavily.", "已配置的搜索服务寻找候选官网，再由 Tavily 提取公开网页正文。")),
+            ("Tavily / Exa / SearXNG / Vane / Brave", tr("Rank distinct candidate sites and read pages with Tavily or Exa.", "多路查找候选官网并去重排序，再由 Tavily 或 Exa 提取公开网页正文。")),
             (model_name, tr("Check local operations and sales evidence in batches.", "分批核验本地经营和销售证据。")),
             ("Hunter", tr("Look up or verify generic business email for eligible companies as needed.",
                           "按需为通过核验的企业查找或验证通用商务邮箱。")),

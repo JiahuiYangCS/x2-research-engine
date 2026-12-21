@@ -8,7 +8,9 @@ from urllib.parse import unquote, urljoin, urlsplit
 from pydantic import BaseModel, Field
 
 from ..core.clean import domain, name_key, normalize_url, stable_id, unique
+from ..core.passages import passages
 from ..core.search import queries
+from ..core.retrieval import discover, fuse
 from .sales import research_rounds, permitted
 from ..providers.hunter import EMAIL, ROLES, business_email
 from ..schemas import BusinessType, Dealer, DealerActivity, SizeEvidence
@@ -72,6 +74,7 @@ class SalesBatch(BaseModel):
 
 def identify_candidates(req, ctx, pages_by_host):
     hosts = [host for host, pages in pages_by_host.items() if pages]
+    cues = f"{req.country} {req.industry} {req.notes} address contact store local buy cart stock wholesale"
     for offset in range(0, len(hosts), 3):
         batch = hosts[offset:offset + 3]
         for host in batch:
@@ -81,7 +84,7 @@ def identify_candidates(req, ctx, pages_by_host):
             "country": req.country, "industry": req.industry, "notes": req.notes, "sales_goal": req.agent.goal if req.agent else "",
             "candidates": [{
                 "hostname": host,
-                "pages": [{"url": url, "text": page.text[:5500]}
+                "pages": [{"url": url, "text": "\n[…]\n".join(passages(page.text, cues, 3))}
                           for url, page in list(pages_by_host[host].items())[:8]],
             } for host in batch],
         }, ensure_ascii=False)
@@ -197,7 +200,7 @@ def workflow(req, ctx):
             ctx.progress(f"Reusable businesses loaded from history: {len(reused_domains)}")
             if len(ctx.items) >= req.limit:
                 return
-    if not all([ctx.available("tavily"), ctx.available_text()]):
+    if not all([ctx.available_reader(), ctx.available_text()]):
         return
     if req.agent:
         research_rounds(req, ctx, lambda plan: review(req, ctx, names, reused_domains, plan))
@@ -207,7 +210,7 @@ def workflow(req, ctx):
 
 def review(req, ctx, names, reused_domains, plan=None):
     archive = ctx.history
-    ctx.progress("Searching for official business websites")
+    ctx.progress("Prepare business sources")
     hosts = defaultdict(list)
     history = archive if req.only_new else None
     pass_number = history.previous_runs if history else 0
@@ -215,11 +218,23 @@ def review(req, ctx, names, reused_domains, plan=None):
     if req.agent:
         excluded = unique([*req.agent.blocked_domains, *sorted(reused_domains), *excluded])[:40]
     search_queries = plan or queries(req.country, req.industry, req.business_type, pass_number)
-    for index, query in enumerate(search_queries):
-        ctx.progress(f"Web search query: {index + 1}/{len(search_queries)}")
-        # Keep one unfiltered query so that directory pages on shared hosts can still surface.
-        matches = ctx.search_web(query, max(8, req.limit), exclude_domains=excluded if index or req.agent else (),
-                                 include_vane=not req.agent or index == 0)
+    review_limit = min(6, (req.limit - len(ctx.items)) * 3) if req.agent else req.limit * 3
+
+    def eligible(page):
+        host = domain(page.url)
+        if not permitted(req.agent, host) or host in reused_domains or (history and host in history.domains):
+            return None
+        if any(host == d or host.endswith("." + d) for d in DIRECTORIES):
+            return None
+        if archive and not req.agent and host in archive.recent_rejections:
+            return None
+        return host
+
+    batches, _ = discover(ctx, search_queries, max(10, req.limit), need=review_limit, eligible=eligible,
+                          excluded=excluded, unfiltered_first=not req.agent, reserve=2,
+                          allowed=req.agent.allowed_domains if req.agent else ())
+    scores, _ = fuse(batches)
+    for matches in batches:
         for page in matches:
             host = domain(page.url)
             if not host or not permitted(req.agent, host):
@@ -236,8 +251,7 @@ def review(req, ctx, names, reused_domains, plan=None):
                 hosts[host].append(page.url)
                 ctx.candidate(host, host, "found", "search_result")
     # Give domains that surfaced across multiple queries priority.
-    review_limit = min(6, (req.limit - len(ctx.items)) * 3) if req.agent else req.limit * 3
-    ranked_hosts = sorted(hosts, key=lambda host: len(hosts[host]), reverse=True)
+    ranked_hosts = sorted(hosts, key=lambda host: max(scores[url] for url in hosts[host]), reverse=True)
     candidates = ranked_hosts[:review_limit]
     for rank, host in enumerate(ranked_hosts[review_limit:], start=review_limit + 1):
         ctx.candidate(host, host, "pending", "candidate_limit", rank=rank, review_limit=review_limit)
@@ -252,24 +266,29 @@ def review(req, ctx, names, reused_domains, plan=None):
              for host in candidates}
     initial = unique(url for host in candidates for url in [roots[host], *unique(hosts[host])[:2]])
     pages_by_url = {}
-    ctx.progress(f"Tavily retrieving official pages for domains: {len(candidates)}")
-    for batch in chunks(initial, 20):
-        for page in ctx.extract_pages(batch):
-            if not page.failed and domain(page.url) in roots and page.text:
-                pages_by_url[page.url] = page
+    ctx.progress(f"Retrieving official pages for domains: {len(candidates)}")
+    with ctx.budget.reserve(1):
+        for batch in chunks(initial, 20):
+            for _, page in ctx.read_urls(batch):
+                if not page.failed and domain(page.url) in roots and page.text:
+                    pages_by_url[page.url] = page
 
     further = []
     for host in candidates:
         official = [page for page in pages_by_url.values() if domain(page.url) == host]
         links = unique(url for page in official for url in site_links(page) if domain(url) == host)
         contacts = [url for url in links if any(word in unquote(url).lower() for word in CONTACT)]
-        trial = contacts[:4] or [urljoin(roots[host], path) for path in ("contact", "about", "wholesale", "partnership")]
+        trial = contacts[:3] or [urljoin(roots[host], path) for path in ("contact", "about")]
         updates = [url for url in links if UPDATES.search(unquote(urlsplit(url).path)) and url not in pages_by_url]
         further.extend(url for url in trial + updates[:1] if url not in pages_by_url)
-    for batch in chunks(unique(further), 20):
-        for page in ctx.extract_pages(batch):
-            if not page.failed and domain(page.url) in roots and page.text:
-                pages_by_url[page.url] = page
+    with ctx.budget.reserve(1):
+        for batch in chunks(unique(further), 20):
+            if not ctx.budget.remaining:
+                break
+            ctx.progress(f"Follow links | {len(batch)}")
+            for _, page in ctx.read_urls(batch):
+                if not page.failed and domain(page.url) in roots and page.text:
+                    pages_by_url[page.url] = page
 
     pages_by_host = {host: {url: page for url, page in pages_by_url.items() if domain(url) == host}
                      for host in candidates}

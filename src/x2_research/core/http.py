@@ -1,6 +1,9 @@
 import json
 import logging
 import time
+from contextlib import contextmanager
+from math import isfinite
+from threading import Lock
 from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -42,6 +45,8 @@ class ProviderError(Exception):
 def status_error(provider, status):
     if status in (401, 403):
         return ProviderError(provider, "authorization", f"{provider}: check API key, quota or permissions (HTTP {status}).")
+    if provider == "tavily" and status == 432:
+        return ProviderError(provider, "usage_limit", "Tavily: check workspace, plan or API key limit (HTTP 432).")
     if status == 429:
         return ProviderError(provider, "rate_limited", f"{provider}: rate limit or quota exhausted (HTTP 429).")
     return ProviderError(provider, "http_error", f"{provider}: HTTP {status}.")
@@ -69,14 +74,50 @@ class Budget:
         self.sleep = sleep
         self.blocked = {}
         self.trace = trace
+        self._lock = Lock()
+        self._reserved = 0
+        self.usage = Counter()
+
+    @property
+    def remaining(self):
+        with self._lock:
+            return max(0, self.maximum - self._reserved - self.attempts.total())
+
+    @contextmanager
+    def reserve(self, count):
+        """Only the coordinator changes phases, after all workers have joined."""
+        self._reserved += count
+        try:
+            yield
+        finally:
+            self._reserved -= count
+
+    def record_usage(self, provider, data):
+        # Only record numeric fields reported by providers. Missing is not zero.
+        value = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        fields = {}
+        if provider == "tavily":
+            fields["tavily_credits"] = value.get("credits")
+        elif provider == "exa" and isinstance(data.get("costDollars"), dict):
+            dollars = data["costDollars"].get("total")
+            if type(dollars) in (int, float) and 0 <= dollars < 1_000_000:
+                fields["exa_micro_usd"] = round(dollars * 1_000_000)
+        elif provider == "deepseek":
+            fields = {"deepseek_input_tokens": value.get("prompt_tokens"),
+                      "deepseek_output_tokens": value.get("completion_tokens")}
+        with self._lock:
+            for key, amount in fields.items():
+                if type(amount) in (int, float) and 0 <= amount < 10**12 and isfinite(amount) and int(amount) == amount:
+                    self.usage[key] += int(amount)
 
     def perform(self, provider, action, *, operation="request"):
-        if provider in self.blocked:
-            raise self.blocked[provider]
         for attempt in range(3):
-            if self.attempts.total() >= self.maximum:
-                raise ProviderError(provider, "request_limit", "Job request limit reached.")
-            self.attempts[provider] += 1
+            with self._lock:
+                if provider in self.blocked:
+                    raise self.blocked[provider]
+                if self.attempts.total() >= self.maximum - self._reserved:
+                    raise ProviderError(provider, "request_limit", "Job request limit reached.")
+                self.attempts[provider] += 1
             entry = self.trace.add(operation, provider=provider, status="running") if self.trace else None
             try:
                 response = action()
@@ -88,18 +129,20 @@ class Budget:
                     problem = status_error(provider, status)
                     retry = status == 429 or 500 <= status < 600
                     delay = retry_after(exc.response.headers.get("Retry-After"))
-                    if status in (401, 403):
-                        self.blocked[provider] = problem
+                    if status in (401, 403) or problem.detail.code == "usage_limit":
+                        with self._lock:
+                            self.blocked[provider] = problem
                 else:
                     retry = True
                     code = "timeout" if isinstance(exc, httpx.TimeoutException) else "network_error"
                     problem = ProviderError(provider, code, f"{provider}: {code.replace('_', ' ')}.")
-                retry = retry and attempt < 2 and (delay is None or delay <= 30)
+                retry = retry and attempt < 2 and self.remaining > 0 and (delay is None or delay <= 30)
                 if entry:
                     self.trace.finish(entry, "retry" if retry else "failed", status)
                 if not retry:
                     if problem.detail.code == "rate_limited":
-                        self.blocked[provider] = problem
+                        with self._lock:
+                            self.blocked[provider] = problem
                     raise problem from None
                 self.sleep(delay if delay is not None else 0.5 * 2 ** attempt)
             else:
@@ -130,6 +173,7 @@ class HTTP:
             result = response.json()
             if not isinstance(result, dict):
                 raise ValueError
+            self.budget.record_usage(provider, result)
             return result
         except (ValueError, UnicodeError, json.JSONDecodeError):
             raise ProviderError(provider, "invalid_json", f"{provider}: expected a JSON object.") from None

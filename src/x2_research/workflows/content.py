@@ -5,6 +5,8 @@ from datetime import timedelta
 from pydantic import BaseModel, Field
 
 from ..core.clean import domain, parse_date, stable_id
+from ..core.passages import passages
+from ..core.retrieval import discover, rank_distinct
 from ..providers.youtube import video_url
 from ..schemas import Blueprint, Content, Moment
 from ..templates.prompts import VIDEO, VIDEO_RELEVANCE, WEB_CONTENT
@@ -112,7 +114,7 @@ def youtube_items(req, ctx, cutoff, queued_urls):
 
 
 def web_items(req, ctx, cutoff, queued_urls):
-    if not all([ctx.available("tavily"), ctx.available_text()]):
+    if not all([ctx.available_reader(), ctx.available_text()]):
         return []
     sources = {}
     suffixes = {
@@ -133,8 +135,15 @@ def web_items(req, ctx, cutoff, queued_urls):
         }
         variants = alternatives[req.content_type]
         terms = (terms[0], variants[(ctx.history.previous_runs - 1) % len(variants)])
-    for suffix in terms:
-        for page in ctx.search_web(f"{req.topic} {suffix}", min(20, req.limit * 2), days=req.days):
+    def eligible(page):
+        if page.url in queued_urls or domain(page.url) in ("youtube.com", "youtu.be", "m.youtube.com"):
+            return None
+        return None if ctx.history and page.url in ctx.history.urls else page.url
+
+    batches, _ = discover(ctx, [f"{req.topic} {suffix}" for suffix in terms],
+                          min(20, max(6, req.limit * 2)), days=req.days, need=req.limit * 3, eligible=eligible)
+    for batch in batches:
+        for page in batch:
             if page.url in queued_urls:
                 continue
             if domain(page.url) not in ("youtube.com", "youtu.be", "m.youtube.com"):
@@ -145,29 +154,43 @@ def web_items(req, ctx, cutoff, queued_urls):
                     ctx.candidate(page.url, page.title or domain(page.url), "excluded", "history")
     results = []
     review_limit = req.limit * 3
-    ranked_urls = list(sources)
+    eligible_batches = [[page for page in batch if page.url in sources] for batch in batches]
+    ranked_urls = [page.url for page in rank_distinct(eligible_batches)]
     candidates = ranked_urls[:review_limit]
     for rank, url in enumerate(ranked_urls[review_limit:], start=review_limit + 1):
         ctx.candidate(url, sources[url].title or domain(url), "pending", "candidate_limit",
                       rank=rank, review_limit=review_limit)
-    ctx.progress(f"Web pages selected for retrieval with Tavily: {len(candidates)}")
-    checked = 0
+    ctx.progress(f"Web pages selected for retrieval: {len(candidates)}")
+    checked, seen_bodies = 0, set()
     for start in range(0, len(candidates), 15):
         batch = candidates[start:start + 15]
-        ctx.progress(f"Retrieving Tavily web pages: {start + 1}-{start + len(batch)}/{len(candidates)}")
-        extracted = ctx.extract_pages(batch)
+        ctx.progress(f"Retrieving web pages: {start + 1}-{start + len(batch)}/{len(candidates)}")
+        extracted = [page for _, page in ctx.read_urls(batch)]
         available = {page.url for page in extracted if not page.failed and page.text}
         for url in set(batch) - available:
             ctx.candidate(url, sources[url].title or domain(url), "unavailable", "page_unavailable")
         for page in extracted:
             if page.failed or page.url not in sources or not page.text:
                 continue
+            signature = (sources[page.url].title.casefold(), " ".join(page.text.split()))
+            if signature in seen_bodies:
+                ctx.candidate(page.url, sources[page.url].title or domain(page.url), "excluded", "duplicate_content")
+                ctx.stats["duplicate_bodies"] = ctx.stats.get("duplicate_bodies", 0) + 1
+                continue
+            seen_bodies.add(signature)
             checked += 1
             label = sources[page.url].title or page.title or domain(page.url)
             ctx.candidate(page.url, label, "checking", "relevance")
             ctx.progress(f"Verifying webpage relevance and date: {checked} | {page.url}")
+            cues = f"{req.topic} {req.notes} published posted {cutoff.year} {ctx.now.year} 发布 日期"
+            spans = passages(page.text, cues, 6)
+            # A late date line can be the only usable timestamp on an article.
+            if not any(str(y) in span for y in (cutoff.year, ctx.now.year) for span in spans):
+                match = re.search(f"{cutoff.year}|{ctx.now.year}", page.text)
+                if match:
+                    spans.append(page.text[max(0, match.start()-200):match.end()+200])
             data = json.dumps({"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
-                               "body": page.text, "url": page.url}, ensure_ascii=False)
+                               "body": "\n[…]\n".join(spans), "url": page.url}, ensure_ascii=False)
             info = ctx.call(lambda: ctx.structured(data, WEB_CONTENT, WebDescription))
             if not info:
                 ctx.candidate(page.url, label, "unavailable", "verification_unavailable")
@@ -267,7 +290,7 @@ def workflow(req, ctx):
                 ctx.progress("Searching YouTube by view count")
             youtube = youtube_items(req, ctx, cutoff, queued)
     if remaining and req.platform in ("web", "all"):
-        ctx.progress("Searching recent public web content")
+        ctx.progress("Prepare content sources")
         web = web_items(req, ctx, cutoff, queued)
     ctx.stats.update(youtube_candidates=len(youtube), web_candidates=len(web))
     if youtube:

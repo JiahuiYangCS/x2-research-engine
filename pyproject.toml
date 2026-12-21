@@ -28,6 +28,7 @@ x2-research-mcp = "x2_research.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"x2_research" = ["web_flow.css", "web_flow.js"]
 "x2_research.templates" = ["queries.json"]
 
 [tool.pytest.ini_options]

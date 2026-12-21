@@ -1,6 +1,5 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from itertools import zip_longest
 
 from .http import Budget, HTTP, ProviderError
 from .llm import DeepSeek, Gemini
@@ -38,10 +37,13 @@ class ResearchContext:
             name: ExternalSearch(self.http, name, settings.keys[name])
             for name in ("exa", "searxng", "vane", "brave") if settings.keys.get(name)
         }}
+        if not settings.keys.get("tavily"):
+            self.search_services.pop("tavily", None)
         self.search_sources = defaultdict(set)
         self.search_hits = Counter()
         self.failed_search_services = set()
         self.search_plan_logged = False
+        self.searched = set()
         self.gemini = Gemini(settings, self.budget)
         self.text_provider = settings.text_provider
         self.text_model = DeepSeek(settings, self.http) if self.text_provider == "deepseek" else self.gemini
@@ -74,45 +76,33 @@ class ResearchContext:
                           if outcome in ("excluded", "pending", "unavailable") and reason)
         return {"candidate_states": dict(states), "candidate_reasons": dict(reasons)}
 
-    def search_web(self, query, limit, *, include_vane=True, **options):
-        batches = []
-        if not self.search_plan_logged:
-            self.progress("Search plan: " + ", ".join(self.search_services))
-            for provider in ("exa", "searxng", "vane", "brave"):
-                if provider not in self.search_services:
-                    self.progress(f"Search service skipped: {provider} | connection not configured")
-            self.search_plan_logged = True
-        self.progress(f"Web search input: {query} | limit/service={limit} | days={options.get('days') or 'all'} "
-                      f"| excluded domains={len(options.get('exclude_domains', ()))}")
-        for name, service in self.search_services.items():
-            if name in self.failed_search_services or (name == "vane" and not include_vane):
+    def available_reader(self):
+        return bool({"tavily", "exa"}.intersection(self.search_services)) or self.available("tavily")
+
+    def read_urls(self, urls):
+        """Resolve a URL once, retaining the actual reader and only requested pages."""
+        pending = dict.fromkeys(urls)
+        tried = False
+        for name in ("tavily", "exa"):
+            if not pending or not self.budget.remaining:
+                break
+            if name not in self.search_services or name in self.budget.blocked:
                 continue
-            self.progress(f"Calling search service: {name} | {query}")
-            pages = self.call(lambda: service.search_web(query, limit, **options))
-            if pages is None:
-                if name != "tavily":
-                    self.failed_search_services.add(name)
-                self.progress(f"Search service unavailable: {name}")
-                continue
-            if name == "searxng" and getattr(service, "upstream_unavailable", False):
-                self.failed_search_services.add(name)
-                self.stats["searxng_status"] = "upstream_unavailable"
-                self.progress("SearXNG returned no results and reported upstream errors. Skipping remaining calls.")
-            self.search_hits[name] += len(pages)
+            batch = list(pending)
+            if tried:
+                self.progress(f"Fallback reader | {len(batch)}")
+                self.stats["fallback_urls"] = self.stats.get("fallback_urls", 0) + len(batch)
+            tried = True
+            if name == "tavily":
+                pages = self.extract_pages(batch)
+            else:
+                self.progress(f"Exa Contents | {len(batch)}")
+                pages = self.call(lambda: self.search_services["exa"].contents(batch), [])
             for page in pages:
-                self.search_sources[page.url].add(name)
-            self.progress(f"Search results from {name}: {len(pages)}")
-            if pages:
-                self.progress(f"Returned links from {name}: " + ", ".join(page.url for page in pages))
-            batches.append(pages)
-        # Interleave provider rankings so every service can contribute to the bounded review queue.
-        pages = {}
-        for group in zip_longest(*batches):
-            for page in group:
-                if page is not None:
-                    pages.setdefault(page.url, page)
-        self.progress(f"Merged search results: {sum(map(len, batches))} hits -> {len(pages)} unique URLs")
-        return list(pages.values())
+                if page.url in pending and not page.failed and page.text.strip():
+                    del pending[page.url]
+                    self.stats["read_urls"] = self.stats.get("read_urls", 0) + 1
+                    yield name, page
 
     def extract_pages(self, urls):
         self.progress(f"Extract webpage text: Tavily | {len(urls)} URLs | " + ", ".join(urls))
@@ -134,7 +124,10 @@ class ResearchContext:
         purpose = {"IdentityBatch": "verify company identity and local sales evidence",
                    "SearchPlan": "plan public queries based on remaining gaps",
                    "Review": "compare page evidence and propose follow-up queries",
-                   "Synthesis": "combine verified evidence into an answer",
+                   "BusinessReview": "check each business against its own website",
+                   "AnswerSelection": "choose distinct supported findings",
+                   "WorkedExample": "derive a worked example",
+                   "Directory": "extract directory listings",
                    "Check": "check claims against matching quotes",
                    "SalesBatch": "verify separate local operation and sales quotes",
                    "Relevance": "classify video title and description relevance",
@@ -167,6 +160,9 @@ class ResearchContext:
                 "search_retained": dict(retained)}
 
     def close(self):
+        if self.budget.usage:
+            self.stats["reported_usage"] = dict(self.budget.usage)
+        self.stats["http_calls"] = self.budget.attempts.total()
         self.http.close()
         self.gemini.close()
 

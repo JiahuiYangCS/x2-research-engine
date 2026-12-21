@@ -51,18 +51,22 @@ class Tavily:
         self.http = http
         self.headers = {"Authorization": f"Bearer {key}"}
 
-    def search_web(self, query, limit, *, days=None, exclude_domains=()):
-        payload = {"query": query[:400], "max_results": max(1, min(20, limit)), "search_depth": "basic"}
+    def search_web(self, query, limit, *, days=None, exclude_domains=(), include_domains=()):
+        payload = {"query": query[:400], "max_results": max(1, min(20, limit)), "search_depth": "basic",
+                   "include_usage": True}
         if days:
             payload["time_range"] = {7: "week", 30: "month", 90: "year"}[days]
-        if exclude_domains:
+        if include_domains:
+            payload["include_domains"] = list(include_domains)[:40]
+        elif exclude_domains:
             payload["exclude_domains"] = list(exclude_domains)[:40]
         data = self.http.json("tavily", "POST", f"{TAVILY}/search", headers=self.headers, json=payload)
         return self._pages(data.get("results"), "content")
 
     def extract_page(self, urls):
         data = self.http.json("tavily", "POST", f"{TAVILY}/extract", headers=self.headers,
-                              json={"urls": list(urls)[:20], "extract_depth": "basic", "format": "markdown"})
+                              json={"urls": list(urls)[:20], "extract_depth": "basic", "format": "markdown",
+                                    "include_usage": True})
         return self._pages(data.get("results"), "raw_content") + self._pages(
             data.get("failed_results"), "error", failed=True)
 
@@ -122,13 +126,15 @@ class ExternalSearch:
             raise ProviderError(self.provider, "invalid_provider_data", f"{self.provider}: expected a list of results.")
         return rows
 
-    def search_web(self, query, limit, *, days=None, exclude_domains=()):
+    def search_web(self, query, limit, *, days=None, exclude_domains=(), include_domains=()):
         limit = max(1, min(20, limit))
         if self.provider == "exa":
             payload = {"query": query, "numResults": limit, "type": "auto"}
             if days:
                 payload["startPublishedDate"] = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-            if exclude_domains:
+            if include_domains:
+                payload["includeDomains"] = list(include_domains)
+            elif exclude_domains:
                 payload["excludeDomains"] = list(exclude_domains)
             data = self.http.json("exa", "POST", "https://api.exa.ai/search",
                                   headers={"x-api-key": self.connection}, json=payload)

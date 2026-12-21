@@ -1,4 +1,0 @@
-[mcp_servers.x2_research]
-command = 'D:\Coding\X2 Research Engine\.venv\Scripts\python.exe'
-args = ["-m", "x2_research.mcp_server"]
-tool_timeout_sec = 3600
