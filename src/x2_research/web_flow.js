@@ -17,11 +17,12 @@
     }
     const el = selector => root.querySelector(selector);
     const panel = el(".xf-panel"), board = el(".xf-board"), records = el(".xf-records");
-    const chooser = el("select"), toggle = el(".xf-toggle");
+    const chooser = el("select"), stage = el(".xf-stage"), info = el(".xf-info");
+    const historyButton = el(".xf-history");
     const title = tr("Execution flow", "执行流程图");
+    panel.lang = data.zh ? "zh-CN" : "en";
     panel.setAttribute("aria-label", title);
     el(".xf-header strong").textContent = title;
-    el(".xf-close").setAttribute("aria-label", tr("Close diagram", "收起流程图"));
     chooser.setAttribute("aria-label", tr("Select task", "切换流程任务"));
     const options = data.views.map(v => [v.name + (v.state === "running" ? " •" : ""), v.kind]);
     if (chooser.dataset.signature !== JSON.stringify(options)) {
@@ -32,6 +33,15 @@
     el(".xf-meta span").hidden = !chooser.hidden;
     const bad = e => e && ["failed", "interrupted"].includes(e[4]);
     const desc = e => [e[3], e[2]].filter(Boolean).join(" · ");
+    // On a phone each branch may be only 44 px wide. Retain the full names
+    // in accessible labels, tooltips and the selected step's detail panel.
+    const shortNames = {
+        input:"Start", plan:"Plan", focus:"Focus", wide:"Widen", search:"Search", semantic:"Exa / Vane",
+        rank:"Rank", read:"Read", backup:"Retry", follow:"Links", directory:"List", extract:"Extract",
+        check:"Check", gap:"Fill gaps", output:"Results", history:"History", business:"Dealers",
+        email:"Email", video:"Video", content:"Match", analyze:"Review", gpt:"GPT", fresh:"New search",
+        citations:"Cites", judge:"Verify", align:"Diff"
+    };
     let view;
 
     // Draw arrows behind native, keyboard-accessible buttons. The pale routes
@@ -58,6 +68,7 @@
             }));
         }
         const buttons = {};
+        const useShortNames = !data.zh && board.clientWidth < 170;
         const hints = {
             focus: tr("Narrow scope","范围明确"), wide: tr("Broader scope","多角度 / 扩搜"),
             search: "Tavily · Brave", semantic: "Exa · Vane", rank: tr("Rank + diversity","排名与多样性"),
@@ -80,13 +91,26 @@
             const gate = ["focus","wide","gap"].includes(key);
             b.className = ["xf-node",gate && "gate",log && "seen",hot && "hot",live && "live",bad(log) && "bad"].filter(Boolean).join(" ");
             b.setAttribute("aria-pressed", String(ui.inspect === key));
-            b.firstChild.textContent = node[0];
+            b.setAttribute("aria-label", node[0]);
+            b.firstChild.textContent = useShortNames ? shortNames[key] || node[0] : node[0];
             const small = b.lastChild;
             small.hidden = ["input","output"].includes(key);
             small.textContent = log?.[3] || view.providers[key] || hints[key] || node[1];
             b.title = node[0] + " · " + (log ? desc(log) : node[2]);
         }
-        if (panel.hidden || ui.history || !board.offsetWidth) return;
+        if (!board.offsetWidth) return;
+        // On short screens, reveal a newly active step inside the rail only.
+        // Leave manual scrolling alone between steps and across log refreshes.
+        const key = ui.inspect || running.at(0)?.[1] || current;
+        const focus = buttons[key];
+        const marker = [view.id, key, stage.clientHeight].join("/");
+        if (focus && stage.dataset.follow !== marker) {
+            stage.dataset.follow = marker;
+            const rect = focus.getBoundingClientRect(), box = stage.getBoundingClientRect();
+            if (rect.top < box.top || rect.bottom > box.bottom) {
+                stage.scrollTop += rect.top + rect.height / 2 - box.top - box.height / 2;
+            }
+        }
         const width = board.clientWidth, height = board.clientHeight;
         const svg = el(".xf-wires");
         const signature = JSON.stringify([edges, width, height, buttons.read.offsetHeight, data.zh]);
@@ -128,7 +152,8 @@
                 d = "M"+a.x+" "+(a.y+a.h)+"V"+mid+"H"+x+"V"+y;
             } else {
                 const side = b.x < width*.45 ? -1 : b.x > width*.55 ? 1 : a.x < width*.5 ? -1 : 1;
-                const rail = side < 0 ? 9 : width-9;
+                const inset = Math.min(9, width*.035);
+                const rail = side < 0 ? inset : width-inset;
                 const start = a.x+side*a.w;
                 x = b.x+side*(b.w+1);
                 y = b.y;
@@ -155,7 +180,7 @@
         const e = ui.event || view.running.find(item => item[1] === focus) || latest[focus];
         const running = state === "running";
         const follow = el(".xf-latest");
-        follow.hidden = !ui.inspect && !ui.history;
+        follow.hidden = !ui.inspect;
         follow.textContent = tr("Follow live", "返回最新");
         const [name, file, explanation] = nodes[focus] || [];
         el(".xf-info strong").textContent = name || tr("Explore this workflow", "查看执行步骤");
@@ -216,11 +241,11 @@
         const status = el(".xf-state");
         status.dataset.state = view.state;
         status.textContent = view.label;
-        toggle.textContent = title + (view.state === "running" ? " · "+view.label : "");
         el("time").textContent = [view.round && tr("Round "+view.round,"第 "+view.round+" 轮"),
             view.calls && tr(view.calls+" calls", view.calls+" 次请求"),Math.floor(view.elapsed)+"s"].filter(Boolean).join(" · ");
-        el(".xf-history").textContent = ui.history ? tr("Diagram","流程图") : tr("Events","查看记录");
-        el(".xf-stage").hidden = ui.history;
+        historyButton.textContent = ui.history ? tr("Details","查看详情") : tr("Events","查看记录");
+        historyButton.setAttribute("aria-expanded", String(!!ui.history));
+        info.hidden = !!ui.history;
         records.hidden = !ui.history;
         diagram();
         history();
@@ -229,22 +254,14 @@
     function inspect(node, event=null) {
         Object.assign(ui, {kind:view.kind, history:false, inspect:node, event});
         paint();
-        if (panel.scrollHeight > panel.clientHeight) panel.scrollTop = panel.scrollHeight;
+        info.scrollTop = 0;
     }
     function size() {
-        const wide = main.clientWidth >= 950 && window.innerWidth >= 960;
-        const open = wide ? !ui.collapsed : !!ui.expanded;
-        main.style.setProperty("--x2-rail",wide ? Math.min(390,Math.max(324, main.clientWidth*.30))+"px" : "344px");
+        // Reserve the same space in every section, including when the sidebar is resized.
+        const width = main.clientWidth;
+        const rail = Math.min(390, Math.max(width * .30, Math.min(324, width * .345)));
+        main.style.setProperty("--x2-rail", Math.round(rail)+"px");
         main.style.setProperty("--x2-floor",dock.offsetHeight+"px");
-        main.classList.toggle("x2-split", wide && open);
-        panel.hidden = !open;
-        panel.classList.toggle("xf-overlay",!wide);
-        toggle.hidden = open;
-        toggle.onclick = el(".xf-close").onclick = () => {
-            if (wide) ui.collapsed = open; else ui.expanded = !open;
-            size();
-            if (open) toggle.focus({preventScroll:true});
-        };
         if (view) diagram();
     }
     chooser.onchange = () => {ui.kind = chooser.value; paint();};
@@ -252,13 +269,15 @@
         const b = event.target.closest("button");
         if (b) inspect(b.dataset.node);
     };
-    el(".xf-history").onclick = () => {ui.history = !ui.history; paint();};
+    historyButton.onclick = () => {ui.history = !ui.history; paint();};
     el(".xf-latest").onclick = () => {
         Object.assign(ui,{inspect:null,event:null,kind:null,history:false});
+        info.scrollTop = 0;
+        delete stage.dataset.follow;
         paint();
     };
     size();
     paint();
     ui.resize = new ResizeObserver(size);
-    for (const target of [main, dock, board]) ui.resize.observe(target);
+    for (const target of [main, dock, stage, board]) ui.resize.observe(target);
 })();

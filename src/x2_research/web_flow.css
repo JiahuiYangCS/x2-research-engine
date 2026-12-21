@@ -1,5 +1,6 @@
 /* Keep the central workspace and the terminal independent of the fixed rail. */
-[data-testid="stMain"].x2-split [data-testid="stMainBlockContainer"] {
+[data-testid="stMain"]:has(.x2-flow-root) {--x2-rail:min(34.5vw,390px);--x2-floor:60px}
+[data-testid="stMain"]:has(.x2-flow-root) [data-testid="stMainBlockContainer"] {
     width:calc(100% - var(--x2-rail)) !important;
     margin-inline:max(0px,calc((100% - var(--x2-rail) - 980px) / 2)) auto !important;
     max-width:980px; padding-inline:clamp(16px,2.1vw,36px)
@@ -13,16 +14,12 @@
     font:inherit;white-space:nowrap;letter-spacing:0}
 .x2-flow-root button:hover,.x2-flow-root select:hover {background:#efedff;color:var(--violet)}
 .x2-flow-root :is(button,select):focus-visible {outline:2px solid #7a6ff2;outline-offset:2px}
-.x2-flow-root .xf-toggle {position:fixed;right:14px;bottom:calc(var(--x2-floor) + 12px);
-    z-index:91;padding:7px 12px;font-weight:600;background:white;color:var(--violet);
-    border:1px solid #d8d6f3;border-radius:18px;box-shadow:0 2px 12px #4b447119}
 .x2-flow-root .xf-panel {
     box-sizing:border-box;position:fixed;right:0;top:3.65rem;bottom:var(--x2-floor);z-index:89;
     width:min(var(--x2-rail),100%);background:#fafbff;border-left:1px solid var(--line);
-    display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
-.x2-flow-root .xf-overlay {z-index:1000020;box-shadow:-8px 4px 22px #2b2c521c}
+    display:flex;flex-direction:column;overflow:hidden;container:flow / inline-size}
 .x2-flow-root .xf-header {background:white;border-bottom:1px solid var(--line);padding:11px 14px 9px;
-    position:sticky;top:0;z-index:4}
+    flex:none}
 .x2-flow-root .xf-line {display:flex;align-items:center;gap:5px}
 .x2-flow-root .xf-line strong {font-size:15px;font-weight:650;white-space:nowrap}
 .x2-flow-root .xf-line .xf-state {color:var(--violet);background:#f0effe;font-size:12px;
@@ -31,10 +28,10 @@
 .x2-flow-root .xf-state[data-state="partial"] {color:#936312;background:#fff1d0}
 .x2-flow-root .xf-state[data-state="success"] {color:#15765d;background:#e2f5ef}
 .x2-flow-root .xf-history,.x2-flow-root .xf-latest {margin-left:auto;color:var(--violet)}
-.x2-flow-root .xf-close {font-size:19px;line-height:20px;padding:3px 6px}
 .x2-flow-root .xf-meta {color:var(--muted);font-size:12px;margin-top:5px;justify-content:space-between}
 .x2-flow-root select {border:1px solid var(--line);padding:1px 6px;max-width:55%;background:#fff}
-.x2-flow-root .xf-stage {flex:1;min-height:380px;display:flex;align-items:center;
+.x2-flow-root :is(.xf-stage,.xf-info,.xf-records) {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.x2-flow-root .xf-stage {flex:1;min-height:0;display:flex;
     background:radial-gradient(#dde0ec .85px,transparent 1px) center/14px 14px}
 .x2-flow-root .xf-board {position:relative;width:100%;height:100%;max-height:585px;
     min-height:380px;margin:auto;flex:1;container-type:size}
@@ -59,13 +56,12 @@
     border-radius:50%;background:currentColor;animation:xf-pulse 1s ease-in-out infinite alternate}
 @keyframes xf-pulse {to{opacity:.28}}
 @media (prefers-reduced-motion:reduce) {.x2-flow-root .xf-node.live:before {animation:none}}
-.x2-flow-root .xf-info {background:#fff;border:1px solid var(--line);border-radius:13px;margin:8px 14px 14px;
-    padding:11px 13px;min-height:93px;flex:none;overflow-wrap:anywhere}
+.x2-flow-root .xf-info,.x2-flow-root .xf-records {background:#fff;border:1px solid var(--line);
+    border-radius:13px;margin:8px 14px 14px;padding:11px 13px;flex:none;min-height:93px;max-height:26%;overflow-wrap:anywhere}
 .x2-flow-root .xf-info .xf-line strong {font-size:14px}
 .x2-flow-root .xf-info .xf-detail {margin:5px 0;line-height:1.55}
 .x2-flow-root .xf-info .xf-by {color:var(--muted);font-size:12px}
-.x2-flow-root .xf-records {background:white;position:relative;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
-    padding:10px;flex:1;min-height:220px}
+.x2-flow-root .xf-records {position:relative;padding:6px;height:26%}
 .x2-flow-root .xf-records button {width:100%;gap:8px;padding:8px;justify-content:flex-start;
     white-space:normal;text-align:left;color:var(--ink);font-size:12px;border-bottom:1px solid #eeeefa}
 .x2-flow-root .xf-records small {min-width:44px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
@@ -73,13 +69,54 @@
 @media(max-height:780px) {
     .x2-flow-root .xf-panel {top:3.4rem}
     .x2-flow-root .xf-header {padding:7px 12px}
-    .x2-flow-root .xf-info {padding:8px 11px;margin:4px 12px 8px;min-height:76px}
+    .x2-flow-root .xf-info,.x2-flow-root .xf-records {padding:8px 11px;margin:4px 12px 8px;min-height:76px}
     .x2-flow-root .xf-node {height:clamp(29px,8.3cqh,36px);font-size:12px}
     .x2-flow-root .xf-node small {font-size:10px}
-    .x2-flow-root .xf-stage,.x2-flow-root .xf-board {min-height:340px}
+    .x2-flow-root .xf-board {min-height:340px}
 }
 @container (max-height:374px) {
     .x2-flow-root .xf-node {height:26px}
     .x2-flow-root .xf-node small {display:none}
 }
-@media print {.x2-flow-root{display:none} [data-testid="stMain"].x2-split [data-testid="stMainBlockContainer"]{width:100%!important;margin:auto!important}}
+@container flow (max-width:300px) {
+    .x2-flow-root .xf-header {padding:7px 9px}
+    .x2-flow-root .xf-line {flex-wrap:wrap;gap:4px}
+    .x2-flow-root .xf-line strong {font-size:13px;white-space:normal}
+    .x2-flow-root .xf-meta {font-size:11px}
+    .x2-flow-root :is(.xf-history,.xf-latest) {font-size:12px;padding:3px}
+    .x2-flow-root :is(.xf-info,.xf-records) {margin:5px 7px 8px;padding:6px 8px;font-size:12px}
+    .x2-flow-root .xf-node {font-size:12px;padding-inline:2px;white-space:normal}
+    .x2-flow-root .xf-node small {font-size:10px;white-space:nowrap}
+    .x2-flow-root .xf-node.live:before {display:none}
+}
+@container flow (max-width:228px) {
+    .x2-flow-root .xf-header {padding:6px}
+    .x2-flow-root .xf-line {gap:2px 4px}
+    .x2-flow-root .xf-state {font-size:11px;padding:2px 4px}
+    .x2-flow-root select {max-width:100%;padding-inline:2px}
+    .x2-flow-root .xf-meta {margin-top:3px}
+    .x2-flow-root .xf-meta time {white-space:normal}
+    .x2-flow-root .xf-node small {display:none}
+    .x2-flow-root .xf-node {height:32px;line-height:1.15;overflow-wrap:anywhere}
+    .x2-flow-root .xf-node span {max-width:100%;text-wrap:balance}
+    .x2-flow-root .xf-board {min-height:370px}
+    .x2-flow-root :is(.xf-info,.xf-records) {margin:4px;padding:5px;border-radius:8px}
+    .x2-flow-root .xf-records button {flex-direction:column;gap:0;align-items:start;padding:5px 1px}
+    .x2-flow-root .xf-info .xf-by {font-size:11px}
+}
+@container flow (max-width:163px) {
+    .x2-flow-root .xf-line strong {font-size:12px}
+    .x2-flow-root .xf-line .xf-state {font-size:10px;padding-inline:3px}
+    .x2-flow-root .xf-line :is(.xf-history,.xf-latest) {margin-left:0;padding:2px 0}
+    .x2-flow-root .xf-node {font-size:11px;border-radius:7px;padding:1px}
+    .x2-flow-root .xf-node:lang(en) {letter-spacing:-.15px}
+    .x2-flow-root .xf-info .xf-detail {font-size:11px}
+    .x2-flow-root .xf-board {min-height:390px}
+}
+@media (max-width:640px) {
+    [data-testid="stMain"]:has(.x2-flow-root) [data-testid="stMainBlockContainer"] {padding-inline:9px}
+    [data-testid="stMain"]:has(.x2-flow-root) :is(.st-key-x2-task-composer,[data-testid="stForm"]) {padding:10px}
+    .x2-hero>div {max-width:100%}
+    .x2-hero img {display:none}
+}
+@media print {.x2-flow-root{display:none} [data-testid="stMain"]:has(.x2-flow-root) [data-testid="stMainBlockContainer"]{width:100%!important;margin:auto!important}}

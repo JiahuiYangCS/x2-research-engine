@@ -362,12 +362,11 @@ def flow_data(ordered, section, tr):
 def flow_style():
     style = Path(__file__).with_suffix(".css").read_text(encoding="utf-8-sig")
     return f"""<style>{style}</style><div class="x2-flow-root">
-<button type="button" class="xf-toggle" hidden></button>
-<aside class="xf-panel" hidden><div class="xf-header"><div class="xf-line">
-<strong></strong><span class="xf-state"></span><button class="xf-history"></button>
-<button class="xf-close">×</button></div><div class="xf-line xf-meta">
+<aside class="xf-panel"><div class="xf-header"><div class="xf-line">
+<strong></strong><span class="xf-state"></span><button type="button" class="xf-history" aria-controls="xf-events"></button>
+</div><div class="xf-line xf-meta">
 <span></span><select></select><time></time></div></div>
-<div class="xf-stage"><div class="xf-board"></div></div><div class="xf-records" hidden></div>
+<div class="xf-stage"><div class="xf-board"></div></div><div class="xf-records" id="xf-events" hidden></div>
 <div class="xf-info"><div class="xf-line"><strong></strong><button class="xf-latest"></button></div>
 <div class="xf-detail"></div><div class="xf-by"></div></div></aside>
 </div>"""
