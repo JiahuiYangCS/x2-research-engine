@@ -20,6 +20,11 @@ code {font:10pt Consolas,SimSun}
 a {color:black;text-decoration:underline}
 ol {margin:4pt 0; padding-left:22pt}
 li {margin:3pt 0}
+figure {margin:10pt 0 6pt; break-inside:avoid}
+figcaption {text-align:center; font-size:10pt; margin-top:4pt}
+svg {display:block; width:100%}
+svg text {font:14px "Times New Roman",SimSun; text-anchor:middle; fill:black}
+svg rect,svg polygon {stroke:black; fill:white}
 </style>
 <body>
 <section>
@@ -36,8 +41,34 @@ li {margin:3pt 0}
 </table>
 <p>本机 B 的提交是主项目的早期祖先。原目录此后继续开发，不能按文件夹名称推断提交先后。表 1 描述可核对的功能范围，不表示每项功能均在该版首次出现。</p>
 <h2>2　任务路由</h2>
-<p>在 src/x2_research/engine.py 中，REQUEST 按 task_type 校验输入。search 调用 workflows/general.py，接收自然语言问题。business 调用 workflows/business.py，传入 agent 时启用 workflows/sales.py。content 调用 workflows/content.py，保留平台、时间范围和视频分析参数。</p>
-<p>通用问答返回文本和逐项证据。需要固定公司字段、邮箱状态或视频元数据时，应使用对应的结构化任务。调用方显式指定任务类型，通用问答不会自动写入经销商登记表。</p>
+<p>调用方指定任务类型。经销商任务传入 agent 时，business.py 会调用 sales.py 进行多轮检索。通用问答的结果单独保存，不写入经销商登记表。</p>
+<figure>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 205" role="img" aria-label="统一入口与三种任务的调用关系">
+<defs><marker id="tip1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+<rect x="131" y="3" width="338" height="34"/>
+<text x="300" y="25">Web　／　CLI　／　JSON 文件　／　MCP</text>
+<path d="M300 37V55" fill="none" stroke="black" marker-end="url(#tip1)"/>
+<rect x="135" y="56" width="330" height="44"/>
+<text x="300" y="73.5">run_research(request)</text>
+<text x="300" y="92.5">校验输入并按 task_type 分派</text>
+<path d="M300 100V129" fill="none" stroke="black" marker-end="url(#tip1)"/>
+<path d="M300 114H98V129" fill="none" stroke="black" marker-end="url(#tip1)"/>
+<path d="M300 114H502V129" fill="none" stroke="black" marker-end="url(#tip1)"/>
+<rect x="9" y="131" width="178" height="70"/>
+<text x="98" y="152">search</text>
+<text x="98" y="171">general.py</text>
+<text x="98" y="190">回答与引文</text>
+<rect x="211" y="131" width="178" height="70"/>
+<text x="300" y="152">business</text>
+<text x="300" y="171">business.py</text>
+<text x="300" y="190">经销商记录</text>
+<rect x="413" y="131" width="178" height="70"/>
+<text x="502" y="152">content</text>
+<text x="502" y="171">content.py</text>
+<text x="502" y="190">网页与视频记录</text>
+</svg>
+<figcaption>图 1　统一入口与三种任务的调用关系</figcaption>
+</figure>
 </section>
 <section>
 <h2>3　安装、配置与前端操作</h2>
@@ -68,9 +99,76 @@ x2-research run examples/search.json --mock --json</pre>
 <h3>4.1　查询规划与网页选择</h3>
 <p>模型获取问题、执行日期和允许的域名，输出 SearchPlan。首轮最多执行三条不同的查询，后续每轮最多两条。程序折叠空白并忽略大小写去重。规划失败时以截短的原问题检索，并保留错误记录。</p>
 <p>各服务每条查询请求六条候选。程序按服务返回顺序交错合并，同一查询中的重复网址只计一次。启用 Vane 时每轮仅在第一条查询调用。令 r 为网址在合并列表中的位置，从 0 开始。跨查询排序分数为各次出现的 1/(10+r) 之和。先从每个主机选一页，再按分数补足，每轮最多选五个新网址。</p>
+<figure>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 491" role="img" aria-label="通用问答的补搜与停止条件">
+<defs><marker id="tip2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+<rect x="102" y="4" width="290" height="38"/>
+<text x="247" y="28">根据问题和日期生成首轮查询</text>
+<path d="M247 42V64" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<rect x="102" y="65" width="290" height="40"/>
+<text x="247" y="90">多源检索、网址去重与排序</text>
+<path d="M247 105V127" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<rect x="102" y="128" width="290" height="42"/>
+<text x="247" y="154">读取新网页，定位相关段落</text>
+<path d="M247 170V192" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<rect x="102" y="193" width="290" height="52"/>
+<text x="247" y="214.5">提取候选结论，逐条匹配原文</text>
+<text x="247" y="233.5">对通过匹配的结论进行语义复核</text>
+<path d="M247 245V269" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<polygon points="247,270 389,303 247,336 105,303"/>
+<text x="247" y="308">有合格结论且无缺口？</text>
+<path d="M389 303H441" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<text x="413" y="295">是</text>
+<rect x="443" y="278" width="148" height="50"/>
+<text x="517" y="298.5">结束检索</text>
+<text x="517" y="317.5">answered</text>
+<path d="M247 336V361" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<text x="263" y="352">否</text>
+<polygon points="247,362 412,398 247,434 82,398"/>
+<text x="247" y="403">有新词且未达轮数和预算上限？</text>
+<path d="M412 398H441" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<text x="427" y="389">否</text>
+<rect x="443" y="371" width="148" height="54"/>
+<text x="517" y="393.5">停止补搜</text>
+<text x="517" y="412.5">保留未核实项</text>
+<path d="M82 398H32V85H101" fill="none" stroke="black" marker-end="url(#tip2)"/>
+<text x="57" y="390">是</text>
+<rect x="422" y="119" width="166" height="60"/>
+<text x="505" y="144.5">优先用 Tavily 读取</text>
+<text x="505" y="163.5">失败页由 Exa 补读</text>
+<path d="M392 149H422" fill="none" stroke="black" stroke-dasharray="4 3"/>
+<text x="300" y="474">补搜时根据证据缺口更换关键词，并保留前几轮已读的网页。</text>
+</svg>
+<figcaption>图 2　通用问答的补搜与停止条件</figcaption>
+</figure>
+</section>
+<section>
 <h3>4.2　正文读取与引文匹配</h3>
 <p>提取前检查候选域名。程序仅接受本批请求过的网址，跳过失败页、空正文及完全相同的正文。每页最多保留前 20,000 个字符。折叠空白后以 1,100 个字符为窗口，步长 950，取开头和最多四段匹配问题或查询词的正文。该步骤可能遗漏靠后的表格、动态加载内容或其他语言的段落。</p>
 <p>Review 返回候选结论、引用页号、原文、待核实项与后续查询。Python 检查页号是否有效，并检查每段引文能否在对应正文中连续匹配。任一引文不匹配时，整条候选结论被丢弃。搜索摘要不参与原文匹配。</p>
+<figure>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 168" role="img" aria-label="从答案中的引用编号定位原文和来源网址">
+<defs><marker id="tip3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+<rect x="9" y="11" width="156" height="62"/>
+<text x="87" y="37.5">answer</text>
+<text x="87" y="56.5">某条结论 [2]</text>
+<path d="M165 42H207" fill="none" stroke="black" marker-end="url(#tip3)"/>
+<rect x="209" y="11" width="190" height="62"/>
+<text x="304" y="37.5">items[i].citations[j]</text>
+<text x="304" y="56.5">page = 2</text>
+<path d="M399 42H442" fill="none" stroke="black" marker-end="url(#tip3)"/>
+<rect x="444" y="11" width="150" height="62"/>
+<text x="519" y="37.5">sources[1]</text>
+<text x="519" y="56.5">网址与标题</text>
+<path d="M304 73V105" fill="none" stroke="black" marker-end="url(#tip3)"/>
+<rect x="209" y="107" width="190" height="52"/>
+<text x="304" y="128.5">quote</text>
+<text x="304" y="147.5">该结论引用的原文</text>
+<text x="508" y="120">数组下标 = 页号 − 1</text>
+</svg>
+<figcaption>图 3　从答案中的引用编号定位原文和来源网址</figcaption>
+</figure>
+<p>例如，回答中的 [2] 对应引用对象的 page = 2。读取 sources[1].url 打开网页，再查找该引用的 quote。这里的 2 表示来源编号，与检索轮次、网页在搜索结果中的排名无关。</p>
 <h3>4.3　比较、复核与停止条件</h3>
 <p>存在多条合格结论且剩余请求预算至少为两次时，Synthesis 按证据编号组织回答。程序根据编号回填引用。Check 再判断每个段落是否得到引文支持，并检查冲突和未回答的部分。复核与规划可以使用同一模型，无法保证语义判断无误。多种语言的同一份文档也不能视为独立信源。</p>
 <p>若复核通过且没有待核实项，返回 answered。否则使用新的查询继续搜索，并把上一轮缺口和已读页面一起交给下一轮。达到轮数或请求限制分别记录 round_limit、call_limit。无新查询时记录 no_new_query。正文或模型失败时检查 errors 及调用记录。</p>
