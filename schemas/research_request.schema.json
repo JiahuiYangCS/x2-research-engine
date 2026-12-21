@@ -22,6 +22,17 @@
           "title": "Only New",
           "type": "boolean"
         },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SalesAgent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "task_type": {
           "const": "business",
           "default": "business",
@@ -145,6 +156,52 @@
       },
       "title": "ContentRequest",
       "type": "object"
+    },
+    "SalesAgent": {
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "rounds": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "title": "Rounds",
+          "type": "integer"
+        },
+        "max_calls": {
+          "default": 45,
+          "maximum": 150,
+          "minimum": 1,
+          "title": "Max Calls",
+          "type": "integer"
+        },
+        "allowed_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 40,
+          "title": "Allowed Domains",
+          "type": "array"
+        },
+        "blocked_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 40,
+          "title": "Blocked Domains",
+          "type": "array"
+        }
+      },
+      "required": [
+        "goal"
+      ],
+      "title": "SalesAgent",
+      "type": "object"
     }
   },
   "discriminator": {
@@ -161,6 +218,5 @@
     {
       "$ref": "#/$defs/ContentRequest"
     }
-  ],
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  ]
 }

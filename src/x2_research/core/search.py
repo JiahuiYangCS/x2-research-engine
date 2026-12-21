@@ -1,8 +1,11 @@
 import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from importlib.resources import files
+from urllib.parse import urlsplit
 
-from .clean import normalize_url
+from .clean import domain, normalize_url
+from .http import ProviderError
 
 TAVILY = "https://api.tavily.com"
 
@@ -72,3 +75,83 @@ class Tavily:
                 pages.append(Page(url, str(row.get("title") or "")[:500], "" if failed else body,
                                   body[:500] if not failed else "", failed))
         return pages
+
+
+class ExternalSearch:
+    def __init__(self, http, provider, connection):
+        self.http = http
+        self.provider = provider
+        self.connection = connection
+        self.models = None
+
+    def endpoint(self, path):
+        try:
+            parts = urlsplit(self.connection)
+            if not normalize_url(self.connection) or parts.query or parts.fragment:
+                raise ValueError
+        except ValueError:
+            raise ProviderError(self.provider, "invalid_configuration", "Configure a valid service base URL.") from None
+        return self.connection.rstrip("/") + path
+
+    def vane_models(self):
+        if self.models is not None:
+            return self.models
+        data = self.http.json("vane", "GET", self.endpoint("/api/providers"))
+        models = {}
+        for provider in self.rows(data, "providers"):
+            if not isinstance(provider, dict) or not provider.get("id"):
+                continue
+            for field in ("chatModel", "embeddingModel"):
+                for model in self.rows(provider, field + "s"):
+                    if isinstance(model, dict) and model.get("key"):
+                        models.setdefault(field, {"providerId": provider["id"], "key": model["key"]})
+        if len(models) != 2:
+            raise ProviderError("vane", "invalid_configuration", "Configure a chat and embedding model in Vane.")
+        self.models = models
+        return models
+
+    def rows(self, data, field):
+        rows = data.get(field, [])
+        if not isinstance(rows, list):
+            raise ProviderError(self.provider, "invalid_provider_data", f"{self.provider}: expected a list of results.")
+        return rows
+
+    def search_web(self, query, limit, *, days=None, exclude_domains=()):
+        limit = max(1, min(20, limit))
+        if self.provider == "exa":
+            payload = {"query": query, "numResults": limit, "type": "auto"}
+            if days:
+                payload["startPublishedDate"] = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            if exclude_domains:
+                payload["excludeDomains"] = list(exclude_domains)
+            data = self.http.json("exa", "POST", "https://api.exa.ai/search",
+                                  headers={"x-api-key": self.connection}, json=payload)
+            pages = Tavily._pages(self.rows(data, "results"), "text")
+        elif self.provider == "brave":
+            params = {"q": query[:400], "count": limit}
+            if days:
+                params["freshness"] = {7: "pw", 30: "pm", 90: "py"}[days]
+            data = self.http.json("brave", "GET", "https://api.search.brave.com/res/v1/web/search",
+                                  headers={"X-Subscription-Token": self.connection}, params=params)
+            web = data.get("web") or {}
+            if not isinstance(web, dict):
+                raise ProviderError("brave", "invalid_provider_data", "Expected web results.")
+            pages = Tavily._pages(self.rows(web, "results"), "description")
+        elif self.provider == "searxng":
+            params = {"q": query, "format": "json", "categories": "general"}
+            if days:
+                params["time_range"] = {7: "week", 30: "month", 90: "year"}[days]
+            data = self.http.json("searxng", "GET", self.endpoint("/search"), params=params)
+            pages = Tavily._pages(self.rows(data, "results"), "content")
+        else:
+            dated_query = f"{query} (published within the last {days} days)" if days else query
+            payload = {**self.vane_models(), "query": dated_query, "sources": ["web"],
+                       "optimizationMode": "speed", "stream": False, "history": []}
+            data = self.http.json("vane", "POST", self.endpoint("/api/search"), json=payload, timeout=90)
+            rows = []
+            for row in self.rows(data, "sources"):
+                if isinstance(row, dict) and isinstance(row.get("metadata"), dict):
+                    rows.append({**row["metadata"], "content": row.get("content")})
+            pages = Tavily._pages(rows, "content")
+        return [page for page in pages if not any(domain(page.url) == host or
+                domain(page.url).endswith("." + host) for host in exclude_domains)][:limit]

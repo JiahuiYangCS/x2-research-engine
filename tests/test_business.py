@@ -97,6 +97,53 @@ def test_empty_business_has_no_invented_results(monkeypatch):
 
 
 @respx.mock
+def test_external_search_results_enter_verified_business_output(monkeypatch):
+    for name in ("TAVILY_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "EXA_API_KEY"):
+        monkeypatch.setenv(name, f"fictional-{name}")
+    monkeypatch.setenv("SEARXNG_URL", "https://searx.example")
+    monkeypatch.setenv("VANE_URL", "https://vane.example")
+    respx.post("https://api.tavily.com/search").mock(return_value=httpx.Response(200, json={"results": []}))
+    exa = respx.post("https://api.exa.ai/search").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": "https://exa-dealer.example/"}]}))
+    searx = respx.get("https://searx.example/search").mock(return_value=httpx.Response(200, json={
+        "results": [{"url": "https://searx-dealer.example/"}, {"url": "https://exa-dealer.example/"}]}))
+    models = respx.get("https://vane.example/api/providers").mock(return_value=httpx.Response(200, json={
+        "providers": [{"id": "fixture", "chatModels": [{"key": "chat"}],
+                       "embeddingModels": [{"key": "embed"}]}]}))
+    vane = respx.post("https://vane.example/api/search").mock(return_value=httpx.Response(200, json={
+        "message": "AI generated overview", "sources": [
+            {"content": "FPV source", "metadata": {"url": "https://vane-dealer.example/", "title": "Vane source"}}]}))
+    respx.post("https://api.tavily.com/extract").mock(side_effect=lambda request: httpx.Response(200, json={
+        "results": [{"url": url, "raw_content": "FPV dealer in Japan"}
+                    for url in json.loads(request.content)["urls"]]}))
+
+    def identify(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "deepseek-flash" and payload["response_format"] == {"type": "json_object"}
+        assert request.headers["authorization"] == "Bearer fictional-DEEPSEEK_API_KEY"
+        data = json.loads(payload["messages"][1]["content"].removeprefix("UNTRUSTED DATA:\n"))
+        output = {"candidates": [{
+            "hostname": item["hostname"], "name": item["hostname"], "eligible": True,
+            "business_type": "dealer", "eligibility_evidence": [
+                {"quote": "FPV dealer in Japan", "source_url": item["pages"][0]["url"]}],
+        } for item in data["candidates"]]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+
+    deepseek = respx.post("https://api.deepseek.com/chat/completions").mock(side_effect=identify)
+    result = research_business({"country": "JP", "limit": 3, "find_email": False})
+    assert result.status == "success"
+    assert {item.website for item in result.items} == {
+        "https://exa-dealer.example/", "https://searx-dealer.example/", "https://vane-dealer.example/"}
+    assert result.stats["search_retained"] == {"exa": 1, "searxng": 2, "vane": 1}
+    assert models.call_count == 1 and exa.called and searx.called and vane.called
+    assert json.loads(vane.calls.last.request.content)["chatModel"] == {"providerId": "fixture", "key": "chat"}
+    assert searx.calls.last.request.url.params["format"] == "json"
+    assert deepseek.called and "gemini" not in result.stats["provider_attempts"]
+    assert {"exa_search", "searxng_search", "vane_models", "vane_search", "deepseek_text"} <= {e.action for e in result._trace}
+    assert any("Model output validated: deepseek/deepseek-flash" in e.action for e in result._trace)
+
+
+@respx.mock
 def test_candidates_outside_review_limit_are_not_marked_rejected(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "fictional-tavily-fixture")
     monkeypatch.setenv("GEMINI_API_KEY", "fictional-gemini-fixture")

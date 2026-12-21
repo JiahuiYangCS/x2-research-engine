@@ -98,13 +98,13 @@ def test_streamlit_two_forms_and_shared_config(monkeypatch):
         assert len(app.dataframe) == 2
         assert not app.multiselect
         assert any("Actual HTTP attempts" in entry.value and "Tavily 0" in entry.value for entry in app.caption)
-        assert set(app.dataframe[1].value["Tool"]) == {"Python"}
+        assert set(app.dataframe[0].value["Tool"]) == {"Python"}
         assert any("new results only" in element.value for element in app.text)
         assert any("Kept" in element.value and "of up to 10 results" in element.value for element in app.markdown)
-        assert not {"website", "url", "source_urls"} & set(app.dataframe[0].value.columns)
+        assert not {"website", "url", "source_urls"} & set(app.dataframe[1].value.columns)
         assert any("placeholders" in info.value for info in app.info)
         if section == "business":
-            assert set(app.dataframe[0].value["country"]) == {"AU"}
+            assert set(app.dataframe[1].value["country"]) == {"AU"}
     app.radio(key="section").set_value("results").run()
     assert not app.exception
     assert any("Actual HTTP attempts" in entry.value and "Tavily 0" in entry.value for entry in app.caption)

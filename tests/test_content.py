@@ -13,7 +13,8 @@ from x2_research.schemas import utcnow
 
 @respx.mock
 @pytest.mark.parametrize("media_available", [True, False])
-def test_video_metadata_pagination_and_fallback(monkeypatch, media_available):
+@pytest.mark.parametrize("deepseek_text", [False, True])
+def test_video_metadata_pagination_and_fallback(monkeypatch, media_available, deepseek_text):
     monkeypatch.setenv("YOUTUBE_API_KEY", "fictional-youtube-fixture")
     monkeypatch.setenv("GEMINI_API_KEY", "fictional-gemini-fixture")
     videos = ["9hE5-98ZeCg", "abcdefghijk"]
@@ -34,6 +35,16 @@ def test_video_metadata_pagination_and_fallback(monkeypatch, media_available):
             "contentDetails": {"duration": "PT5M" if first else "PT50S"}}]})
     search = respx.get("https://www.googleapis.com/youtube/v3/search").mock(side_effect=search_call)
     respx.get("https://www.googleapis.com/youtube/v3/videos").mock(side_effect=video_call)
+    if deepseek_text:
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "fictional-deepseek-fixture")
+
+        def deepseek_call(request):
+            payload = json.loads(request.content)
+            data = json.loads(payload["messages"][1]["content"].removeprefix("UNTRUSTED DATA:\n"))
+            output = {"relevant_ids": [row["id"] for row in data["videos"]]}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+
+        respx.post("https://api.deepseek.com/chat/completions").mock(side_effect=deepseek_call)
 
     def structured(self, text, prompt, model, *, video_url=None):
         if video_url:
@@ -47,6 +58,7 @@ def test_video_metadata_pagination_and_fallback(monkeypatch, media_available):
                                  {"timestamp": "00:03", "observation": "Close-up at liftoff.\nPercussion begins."},
                              ])
             raise ProviderError("gemini", "fixture_failure", "Video inaccessible.")
+        assert not deepseek_text
         return model(relevant_ids=[row["id"] for row in json.loads(text)["videos"]])
 
     monkeypatch.setattr(Gemini, "structured", structured)
@@ -54,6 +66,8 @@ def test_video_metadata_pagination_and_fallback(monkeypatch, media_available):
     result = research_content({"platform": "youtube", "limit": 2, "analyze_top": 1},
                               candidates=lambda event: updates.update({event.key: event}))
     assert search.call_count == 2
+    if deepseek_text:
+        assert result.stats["provider_attempts"]["deepseek"] == 2
     assert result.status == ("success" if media_available else "partial") and not result.is_mock
     assert len(updates) == 2 and all(event.outcome == "kept" for event in updates.values())
     first, second = result.items

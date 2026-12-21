@@ -1,5 +1,7 @@
 include README.md INTERFACE.md TUI_GUIDE.md DEVELOPMENT_REPORT.md AGENTS.md requirements-lock.txt requirements.txt .env.example app.py
-include *.bat
+include *.bat README_SEARCH_TOOLS.md
+recursive-include integrations/search-services *.py *.yaml *.yml
+recursive-include docs *.pdf
 recursive-include INPUT *.json
 recursive-include schemas *.json
 recursive-include examples *.py *.json

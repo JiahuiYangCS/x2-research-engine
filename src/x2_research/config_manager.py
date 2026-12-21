@@ -10,9 +10,9 @@ from dotenv import dotenv_values
 
 from .config import KEY_NAMES, MODEL_NAMES, Settings, config_path
 from .core.http import Budget, HTTP, ProviderError
-from .core.llm import Gemini
+from .core.llm import DeepSeek, Gemini
 from .core.locking import file_lock
-from .core.search import Tavily
+from .core.search import ExternalSearch, Tavily
 from .providers.hunter import BASE as HUNTER
 from .providers.youtube import BASE as YOUTUBE
 
@@ -41,7 +41,8 @@ class ConfigManager:
         settings = self.settings()
         return {
             "config_file": str(self.path), "output_dir": str(settings.output_dir),
-            "models": {"text": settings.model, "video": settings.video_model},
+            "models": {"text": settings.text_model, "text_provider": settings.text_provider,
+                       "gemini_text": settings.model, "video": settings.video_model, "deepseek": settings.deepseek_model},
             "services": {
                 provider: {"configured": bool(settings.keys[provider]),
                            "source": "environment" if env in os.environ else
@@ -97,11 +98,15 @@ class ConfigManager:
                         Tavily(http, key).search_web("FPV drone", 1)
                     elif name == "gemini":
                         gemini.check()
+                    elif name == "deepseek":
+                        DeepSeek(settings, http).check()
                     elif name == "hunter":
                         http.json(name, "GET", HUNTER + "/account", params={"api_key": key})
                     elif name == "youtube":
                         http.json(name, "GET", YOUTUBE + "/videos",
                                   params={"part": "id", "id": "9hE5-98ZeCg", "key": key})
+                    elif name in ("exa", "searxng", "vane", "brave"):
+                        ExternalSearch(http, name, key).search_web("FPV drone", 1)
                     result[name] = {"status": "ok"}
                 except ProviderError as exc:
                     result[name] = {"status": "failed", **exc.detail.model_dump()}

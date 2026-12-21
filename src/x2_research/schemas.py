@@ -33,7 +33,25 @@ class RequestBase(Model):
     only_new: bool = Field(default=False, description="Skip results already exported for this collection.")
 
 
+class SalesAgent(Model):
+    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    rounds: int = Field(default=3, ge=1, le=4)
+    max_calls: int = Field(default=45, ge=1, le=150)
+    allowed_domains: list[str] = Field(default_factory=list, max_length=40)
+    blocked_domains: list[str] = Field(default_factory=list, max_length=40)
+
+    @field_validator("allowed_domains", "blocked_domains")
+    @classmethod
+    def hosts(cls, values):
+        import re
+        hosts = [v.strip().lower().removeprefix("www.") for v in values]
+        if any(not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z0-9-]+", h) for h in hosts):
+            raise ValueError("Expected a domain name")
+        return hosts
+
+
 class BusinessRequest(RequestBase):
+    agent: SalesAgent | None = None
     task_type: Literal["business"] = "business"
     country: str = Field(default="JP", pattern=r"^[A-Z]{2}$")
     industry: Label = "FPV drone"
@@ -185,6 +203,7 @@ class ResearchResult(Model):
     _dealer_observations: list[DealerObservation] = PrivateAttr(default_factory=list)
     _content_observations: list[ContentObservation] = PrivateAttr(default_factory=list)
     _content_queue: list[Content] = PrivateAttr(default_factory=list)
+    _sales_evidence: list[dict] = PrivateAttr(default_factory=list)
     _trace: list[ResearchTraceEntry] = PrivateAttr(default_factory=list)
 
     @property

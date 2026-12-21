@@ -1,7 +1,9 @@
+import json
+
 import httpx
 from google import genai
 from google.genai import types
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .http import ProviderError
 
@@ -87,3 +89,35 @@ class Gemini:
             except (ValidationError, ValueError):
                 payload[0]["text"] += "\nReturn only a valid JSON object matching the schema."
         raise ProviderError("gemini", "invalid_model_output", "Gemini returned invalid structured data twice.")
+
+
+class DeepSeekCheck(BaseModel):
+    ok: bool
+
+
+class DeepSeek:
+    def __init__(self, settings, http):
+        self.settings = settings
+        self.http = http
+
+    def check(self):
+        answer = self.structured("Connection test", 'Return the JSON object {"ok": true}.', DeepSeekCheck)
+        if not answer.ok:
+            raise ProviderError("deepseek", "invalid_model_output", "DeepSeek connection test did not validate.")
+
+    def structured(self, text, prompt, model, *, input_limit=48000):
+        instruction = (f"{prompt}\nReturn exactly one JSON object conforming to this JSON schema:\n"
+                       f"{json.dumps(model.model_json_schema(), ensure_ascii=False)}")
+        messages = [{"role": "system", "content": f"{SYSTEM}\n{instruction}"},
+                    {"role": "user", "content": f"UNTRUSTED DATA:\n{text[:input_limit]}"}]
+        payload = {"model": self.settings.deepseek_model, "messages": messages,
+                   "response_format": {"type": "json_object"}, "thinking": {"type": "disabled"},
+                   "max_tokens": 8192, "stream": False}
+        for _ in range(2):
+            result = self.http.json("deepseek", "POST", "https://api.deepseek.com/chat/completions",
+                                    headers={"Authorization": f"Bearer {self.settings.keys['deepseek']}"}, json=payload)
+            try:
+                return model.model_validate_json(result["choices"][0]["message"]["content"])
+            except (ValidationError, ValueError, TypeError, KeyError, IndexError):
+                messages[0]["content"] += "\nReturn a nonempty valid JSON object matching the schema."
+        raise ProviderError("deepseek", "invalid_model_output", "DeepSeek returned invalid structured data twice.")

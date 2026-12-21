@@ -1,6 +1,20 @@
-# X2 Research Engine
+# X2 Research Agent Sales · C
+
+[图解与集成手册 PDF](docs/Research-Agent-C.pdf) · [本地搜索服务](README_SEARCH_TOOLS.md) · [示例输入](examples/sales.json)
+
+在经销商页面选择目标国家与行业，填写一句话调研目标即启用多轮实查。留空保留原检索流程。配置过原生服务的 Windows 电脑双击 `07_START_AGENT_C.bat`，浏览器打开 http://127.0.0.1:8503 。普通安装仍可按下文使用 04 启动。
+
+```powershell
+.\.venv\Scripts\x2-research.exe run examples/sales.json --json
+.\.venv\Scripts\x2-research.exe business --country ES --industry "FPV drone" --goal "查找在售配件的本地商店" --rounds 2 --max-calls 30 --limit 2 --no-find-email
+```
+
+以上命令调用真实 API。追加 `--mock` 可离线检查端到端格式。只有实查才会规划、读网页与校验引文。CLI 使用本地服务时需在当前终端设置两个 URL，见搜索服务文档。
+
 
 独立运行的 Python 信息检索模块。Business Research 查找有公开证据的 FPV 经销商，Content Research 查找近期视频和网页并生成视频创作参考。两条流程共用校验、检索、重试与导出。使用契约见 [INTERFACE.md](INTERFACE.md)，终端逐项操作见 [TUI_GUIDE.md](TUI_GUIDE.md)。
+
+搜索工具如何接入、如何配置和查看实际调用过程，见 [搜索服务与模型调用](README_SEARCH_TOOLS.md)。
 
 ## Windows 快速体验
 
@@ -28,7 +42,7 @@ x2-research config
 x2-research menu
 ```
 
-核心运行只需 `python -m pip install .`，也可直接安装 `dist/x2_research_engine-0.2.0-py3-none-any.whl`。按锁定版本安装，用 `python -m pip install -r requirements-lock.txt`，然后 `python -m pip install --no-deps .`。Windows PowerShell 可用 `py -3 -m venv .venv`、`& ".\.venv\Scripts\python.exe" -m pip install ".[web]"`，以及 `& ".\.venv\Scripts\x2-research.exe" menu`。
+核心运行只需 `python -m pip install .`，也可直接安装 `dist/x2_research_engine-0.3.0-py3-none-any.whl`。按锁定版本安装，用 `python -m pip install -r requirements-lock.txt`，然后 `python -m pip install --no-deps .`。Windows PowerShell 可用 `py -3 -m venv .venv`、`& ".\.venv\Scripts\python.exe" -m pip install ".[web]"`，以及 `& ".\.venv\Scripts\x2-research.exe" menu`。
 
 ```sh
 x2-research business --country JP --limit 10 --mock
@@ -48,12 +62,19 @@ x2-research doctor --json
 | --- | --- |
 | `TAVILY_API_KEY` | 经销商、网页内容搜索和提取 |
 | `GEMINI_API_KEY` | 结构化提取、相关性与视频理解。只配 YouTube 时可保留关键词匹配的部分结果 |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL` | 文本核验和结构化提取。配置密钥后优先调用 DeepSeek，默认 `deepseek-flash`；Gemini 继续用于直接视频理解 |
 | `HUNTER_API_KEY` | 可选。补充公开通用业务邮箱并验证 |
 | `YOUTUBE_API_KEY` | YouTube 搜索、详情和原始统计 |
+| `EXA_API_KEY` | 可选。Exa 语义搜索 API 密钥 |
+| `BRAVE_API_KEY` | 可选。Brave Search 网页检索 |
+| `SEARXNG_URL` | 可选。SearXNG 实例的基础 URL（如 `http://localhost:8080`），需在实例配置中启用 JSON 搜索格式 |
+| `VANE_URL` | 可选。Vane 实例的基础 URL（如 `http://localhost:3000`），需在 Vane 中设置聊天和嵌入模型 |
 | `GEMINI_MODEL` / `GEMINI_VIDEO_MODEL` | 默认 `gemini-3.5-flash-lite`。可独立替换 |
 | `OUTPUT_DIR` / `X2_VIDEO_TIMEOUT` | 可选。相对输出路径以配置文件目录为准。Gemini 单次视频分析请求默认超时 180 秒，重试时总耗时可能更长 |
 
 `x2-research config status` 查看状态；`config set gemini` 隐藏输入；`config all` 批量配置；`config delete hunter` 删除本地值；`config models --text-model MODEL --video-model MODEL` 设置模型；`doctor --test all` 显式测试。连接测试会发请求，可能占用额度。
+
+实查经销商及公开网页时，已配置的 Exa、SearXNG、Brave、Vane 会自动与 Tavily 一同搜索。Vane 使用实例返回的首个可用聊天和嵌入模型，将引用来源纳入候选。各服务结果交叉取样、去重，再进入 Tavily 正文提取和文本模型证据核验。查找公开网页需配置 Tavily 和 DeepSeek（或 Gemini）。`stats.search_hits`、`search_candidates` 和 `search_retained` 分别统计返回次数、唯一候选链接与最终收录贡献。同一个结果可能由多个服务发现。可选搜索服务失败会记录错误，其余服务继续运行。
 
 每任务最多 25 条输出、75 个域名或网页候选、两页 YouTube 搜索、最多 25 个视频分析。网页界面默认分析 10 个视频，命令行和 API 默认分析 3 个。超过 20 分钟或无法读取的视频用可用的标题和简介展示。经销商优先使用官网公开的通用商务邮箱。视频的播放量、点赞量与评论量直接来自 YouTube，网页按核验的发布日期排列。未确认的 Shorts 仅标为候选。YouTube API 元数据导出标有刷新或删除日期，部署方及数据接收方应按 [YouTube 开发者政策](https://developers.google.com/youtube/terms/developer-policies) 于相应期限刷新或删除可缓存数据。服务无后台调度，输出快照的维护由使用方负责。
 

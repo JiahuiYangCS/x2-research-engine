@@ -2,19 +2,21 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from typing import Literal
 from urllib.parse import unquote, urljoin, urlsplit
 
 from pydantic import BaseModel, Field
 
 from ..core.clean import domain, name_key, normalize_url, stable_id, unique
 from ..core.search import queries
+from .sales import research_rounds, permitted
 from ..providers.hunter import EMAIL, ROLES, business_email
 from ..schemas import BusinessType, Dealer, DealerActivity, SizeEvidence
 from ..templates.prompts import BUSINESS
 
 DIRECTORIES = {"facebook.com", "instagram.com", "reddit.com", "youtube.com", "linkedin.com", "yelp.com",
                "ebay.com", "amazon.com", "wikipedia.org", "aliexpress.com"}
-CONTACT = ("contact", "about", "wholesale", "partnership", "support", "お問い合わせ", "kontakt", "contatti")
+CONTACT = ("contacto", "quienes-somos", "aviso-legal", "contact", "about", "wholesale", "partnership", "support", "お問い合わせ", "kontakt", "contatti")
 UPDATES = re.compile(r"/(?:news|blog|topics?|press|announcements?|events?)(?:[/._-]|$)|お知らせ|新着情報", re.I)
 REJECTION_REASONS = {"missing_market_evidence", "missing_sales_evidence", "not_a_seller"}
 LINK = re.compile(r"(?:\]\(|href=[\"'])([^\s\"')]+)", re.I)
@@ -56,15 +58,27 @@ class IdentityBatch(BaseModel):
     candidates: list[Identity]
 
 
+class SalesQuote(EligibilityEvidence):
+    supports: Literal["market", "sales"]
+
+
+class SalesIdentity(Identity):
+    eligibility_evidence: list[SalesQuote] = Field(default_factory=list)
+
+
+class SalesBatch(BaseModel):
+    candidates: list[SalesIdentity]
+
+
 def identify_candidates(req, ctx, pages_by_host):
     hosts = [host for host, pages in pages_by_host.items() if pages]
     for offset in range(0, len(hosts), 3):
         batch = hosts[offset:offset + 3]
         for host in batch:
             ctx.candidate(host, host, "checking", "business_evidence")
-        ctx.progress(f"Checking candidate {offset + 1}-{offset + len(batch)}/{len(hosts)}")
+        ctx.progress(f"Checking candidate {offset + 1}-{offset + len(batch)}/{len(hosts)} | " + ", ".join(batch))
         material = json.dumps({
-            "country": req.country, "industry": req.industry, "notes": req.notes,
+            "country": req.country, "industry": req.industry, "notes": req.notes, "sales_goal": req.agent.goal if req.agent else "",
             "candidates": [{
                 "hostname": host,
                 "pages": [{"url": url, "text": page.text[:5500]}
@@ -73,19 +87,24 @@ def identify_candidates(req, ctx, pages_by_host):
         }, ensure_ascii=False)
         # The batch has bounded hosts, pages and text per page. Allow the full JSON
         # input so a quoted page cannot truncate the next candidate's evidence.
-        response = ctx.call(lambda: ctx.gemini.structured(material, BUSINESS, IdentityBatch,
+        prompt = BUSINESS
+        if req.agent:
+            prompt += (" Enforce explicit sales_goal criteria. For eligible candidates supply at least two "
+                       "distinct short verbatim quotes: supports=market for local address or operations "
+                       "and supports=sales for actual product sales. Never infer country from shipping alone.")
+        response = ctx.call(lambda: ctx.structured(material, prompt, SalesBatch if req.agent else IdentityBatch,
                                                            input_limit=len(material)))
         if response is None:
             for host in batch:
                 ctx.candidate(host, host, "unavailable", "verification_unavailable")
-            if "gemini" in ctx.budget.blocked:
+            if ctx.text_provider in ctx.budget.blocked:
                 return
             continue
         counts = Counter(item.hostname for item in response.candidates)
         by_host = {item.hostname: item for item in response.candidates if counts[item.hostname] == 1}
         if counts != Counter(batch):
             ctx.problem("invalid_model_output",
-                        "Gemini did not return one decision per candidate in a batch.", "gemini")
+                        "The model did not return one decision per candidate in a batch.", ctx.text_provider)
         for host in batch:
             if identity := by_host.get(host):
                 yield host, identity
@@ -160,7 +179,7 @@ def workflow(req, ctx):
     archive = ctx.history
     names = set()
     reused_domains = set()
-    if archive and not req.only_new:
+    if archive and not req.only_new and not req.agent:
         for host, dealer in archive.reusable_dealers.items():
             company = name_key(dealer.name)
             if company in names:
@@ -178,22 +197,32 @@ def workflow(req, ctx):
             ctx.progress(f"Reusable businesses loaded from history: {len(reused_domains)}")
             if len(ctx.items) >= req.limit:
                 return
-    if not all([ctx.available("tavily"), ctx.available("gemini")]):
+    if not all([ctx.available("tavily"), ctx.available_text()]):
         return
+    if req.agent:
+        research_rounds(req, ctx, lambda plan: review(req, ctx, names, reused_domains, plan))
+    else:
+        review(req, ctx, names, reused_domains)
+
+
+def review(req, ctx, names, reused_domains, plan=None):
+    archive = ctx.history
     ctx.progress("Searching for official business websites")
     hosts = defaultdict(list)
     history = archive if req.only_new else None
     pass_number = history.previous_runs if history else 0
     excluded = list(history.domains)[:40] if history else []
-    search_queries = queries(req.country, req.industry, req.business_type, pass_number)
+    if req.agent:
+        excluded = unique([*req.agent.blocked_domains, *sorted(reused_domains), *excluded])[:40]
+    search_queries = plan or queries(req.country, req.industry, req.business_type, pass_number)
     for index, query in enumerate(search_queries):
-        ctx.progress(f"Tavily search query: {index + 1}/{len(search_queries)}")
+        ctx.progress(f"Web search query: {index + 1}/{len(search_queries)}")
         # Keep one unfiltered query so that directory pages on shared hosts can still surface.
-        matches = ctx.call(lambda: ctx.tavily.search_web(
-            query, max(8, req.limit), exclude_domains=excluded if index else ()), [])
+        matches = ctx.search_web(query, max(8, req.limit), exclude_domains=excluded if index or req.agent else (),
+                                 include_vane=not req.agent or index == 0)
         for page in matches:
             host = domain(page.url)
-            if not host:
+            if not host or not permitted(req.agent, host):
                 continue
             if any(host == site or host.endswith("." + site) for site in DIRECTORIES):
                 ctx.candidate(host, host, "excluded", "directory")
@@ -201,18 +230,20 @@ def workflow(req, ctx):
                 continue
             elif history and history.repeated(host, history.domains):
                 ctx.candidate(host, host, "excluded", "history")
-            elif archive and host in archive.recent_rejections:
+            elif archive and not req.agent and host in archive.recent_rejections:
                 ctx.candidate(host, host, "excluded", "cached_rejection")
             else:
                 hosts[host].append(page.url)
                 ctx.candidate(host, host, "found", "search_result")
     # Give domains that surfaced across multiple queries priority.
-    review_limit = req.limit * 3
+    review_limit = min(6, (req.limit - len(ctx.items)) * 3) if req.agent else req.limit * 3
     ranked_hosts = sorted(hosts, key=lambda host: len(hosts[host]), reverse=True)
     candidates = ranked_hosts[:review_limit]
     for rank, host in enumerate(ranked_hosts[review_limit:], start=review_limit + 1):
         ctx.candidate(host, host, "pending", "candidate_limit", rank=rank, review_limit=review_limit)
-    ctx.stats["candidate_domains"] = len(candidates)
+    if req.agent:
+        reused_domains.update(candidates)
+    ctx.stats["candidate_domains"] = ctx.stats.get("candidate_domains", 0) + len(candidates)
     ctx.progress(f"Candidate domains selected for page retrieval: {len(candidates)}")
     if not candidates:
         return
@@ -223,7 +254,7 @@ def workflow(req, ctx):
     pages_by_url = {}
     ctx.progress(f"Tavily retrieving official pages for domains: {len(candidates)}")
     for batch in chunks(initial, 20):
-        for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
+        for page in ctx.extract_pages(batch):
             if not page.failed and domain(page.url) in roots and page.text:
                 pages_by_url[page.url] = page
 
@@ -236,7 +267,7 @@ def workflow(req, ctx):
         updates = [url for url in links if UPDATES.search(unquote(urlsplit(url).path)) and url not in pages_by_url]
         further.extend(url for url in trial + updates[:1] if url not in pages_by_url)
     for batch in chunks(unique(further), 20):
-        for page in ctx.call(lambda: ctx.tavily.extract_page(batch), []):
+        for page in ctx.extract_pages(batch):
             if not page.failed and domain(page.url) in roots and page.text:
                 pages_by_url[page.url] = page
 
@@ -246,9 +277,9 @@ def workflow(req, ctx):
         if not pages:
             ctx.candidate(host, host, "unavailable", "page_unavailable")
     ctx.progress(f"Readable website pages retrieved: {len(pages_by_url)}")
-    ctx.stats["readable_domains"] = sum(bool(pages) for pages in pages_by_host.values())
-    ctx.stats["dealer_decisions"] = 0
-    ctx.progress(f"Domains with readable pages for Gemini: {ctx.stats['readable_domains']}")
+    ctx.stats["readable_domains"] = ctx.stats.get("readable_domains", 0) + sum(bool(pages) for pages in pages_by_host.values())
+    ctx.stats.setdefault("dealer_decisions", 0)
+    ctx.progress(f"Domains with readable pages for model review: {ctx.stats['readable_domains']}")
     for host, identity in identify_candidates(req, ctx, pages_by_host):
         ctx.stats["dealer_decisions"] += 1
         pages = pages_by_host[host]
@@ -256,16 +287,21 @@ def workflow(req, ctx):
             reason = identity.rejection_reason
             ctx.candidate(host, host, "excluded", reason if reason in REJECTION_REASONS else "business_evidence")
             continue
-        grounded = False
+        citations = []
         for item in identity.eligibility_evidence:
             page = pages.get(normalize_url(item.source_url))
             quote = " ".join(item.quote.split())
             if page and quote and quote in " ".join(page.text.split()):
-                grounded = True
-                break
-        if not grounded:
+                citations.append({"url": page.url, "quote": quote[:350], "supports": getattr(item, "supports", "")})
+        if not citations:
             ctx.candidate(host, identity.name, "excluded", "unverified_source")
             continue
+        if req.agent:
+            support = {c["supports"] for c in citations}
+            if "market" not in support or "sales" not in support or len({c["quote"] for c in citations}) < 2:
+                reason = "missing_market_evidence" if "market" not in support else "missing_sales_evidence"
+                ctx.candidate(host, identity.name, "excluded", reason)
+                continue
         if req.business_type != "all" and identity.business_type != req.business_type:
             ctx.candidate(host, identity.name, "excluded", "business_type")
             continue
@@ -280,6 +316,7 @@ def workflow(req, ctx):
         names.add(normalized_name)
         email, email_sources, email_status = None, [], "not_found"
         if req.find_email:
+            ctx.progress(f"Finding public business email in official pages: {host}")
             known = defaultdict(list)
             for url, page in pages.items():
                 for match in EMAIL.findall(page.text):
@@ -289,13 +326,14 @@ def workflow(req, ctx):
                 email = min(known, key=lambda key: ROLES.index(key.split("@")[0]))
                 email_sources = unique(known[email])
             elif ctx.available("hunter", optional=True):
-                ctx.progress("Looking up a public business email with Hunter")
+                ctx.progress(f"Looking up a public business email with Hunter | {host}")
                 email, email_sources = ctx.call(lambda: ctx.hunter.search(host), (None, []))
             if email:
                 email_status = "unverified"
                 if req.verify_email and ctx.available("hunter", optional=True):
-                    ctx.progress("Verifying a public business email with Hunter")
+                    ctx.progress(f"Verifying a public business email with Hunter | {host}")
                     email_status = ctx.call(lambda: ctx.hunter.verify(email), "unknown")
+            ctx.progress(f"Business email result: {host} | {email_status}")
 
         contact = normalize_url(identity.contact_url)
         if contact not in pages:
@@ -313,10 +351,19 @@ def workflow(req, ctx):
             email=email, email_status=email_status, email_source_urls=email_sources, contact_url=contact,
             phone=phone, brands=brands, source_urls=list(pages), collected_at=ctx.now,
         ))
+        if req.agent:
+            ctx.sales_evidence.append({"company_id": str(company_id), "round": ctx.stats["agent_rounds"],
+                                       "citations": citations, "pages": len({c["url"] for c in citations}),
+                                       "discovered_by": sorted({p for u, ps in ctx.search_sources.items()
+                                                                if domain(u) == host for p in ps})})
         if activity := activity_for(company_id, identity.activity, pages, ctx.now.date()):
             ctx.dealer_activity.append(activity)
         ctx.candidate(host, name, "kept", "passed_checks")
         if len(ctx.items) >= req.limit:
             break
+    if req.agent:
+        for host in candidates:
+            if ctx.candidate_outcomes[host][0] in ("checking", "found"):
+                ctx.candidate(host, host, "pending", "candidate_limit")
     ctx.items[:] = comparable_sort(ctx.items)
     ctx.progress(f"Businesses retained after evidence checks: {len(ctx.items)}")

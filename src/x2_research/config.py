@@ -7,10 +7,15 @@ from dotenv import dotenv_values
 KEY_NAMES = {
     "tavily": "TAVILY_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
     "hunter": "HUNTER_API_KEY",
     "youtube": "YOUTUBE_API_KEY",
+    "brave": "BRAVE_API_KEY",
+    "exa": "EXA_API_KEY",
+    "searxng": "SEARXNG_URL",
+    "vane": "VANE_URL",
 }
-MODEL_NAMES = ("GEMINI_MODEL", "GEMINI_VIDEO_MODEL")
+MODEL_NAMES = ("GEMINI_MODEL", "GEMINI_VIDEO_MODEL", "DEEPSEEK_MODEL")
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
@@ -36,6 +41,15 @@ class Settings:
     model: str
     video_model: str
     video_timeout: int
+    deepseek_model: str = "deepseek-flash"
+
+    @property
+    def text_provider(self):
+        return "deepseek" if self.keys.get("deepseek") else "gemini"
+
+    @property
+    def text_model(self):
+        return self.deepseek_model if self.text_provider == "deepseek" else self.model
 
     @classmethod
     def load(cls, path=None, output_dir=None):
@@ -61,7 +75,7 @@ class Settings:
             raise ValueError("X2_VIDEO_TIMEOUT must be between 30 and 600.")
         model = get("GEMINI_MODEL", DEFAULT_MODEL)
         return cls(path, destination.resolve(), {p: get(k) for p, k in KEY_NAMES.items()}, model,
-                   get("GEMINI_VIDEO_MODEL", model), timeout)
+                   get("GEMINI_VIDEO_MODEL", model), timeout, get("DEEPSEEK_MODEL", "deepseek-flash"))
 
     def redact(self, value):
         if isinstance(value, str):

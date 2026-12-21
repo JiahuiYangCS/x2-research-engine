@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import NAMESPACE_URL, uuid5
 
-TRACKERS = {"fbclid", "gclid", "dclid", "msclkid", "igshid", "mc_cid", "mc_eid", "si"}
+TRACKERS = {"srsltid", "fbclid", "gclid", "dclid", "msclkid", "igshid", "mc_cid", "mc_eid", "si"}
 SENSITIVE_QUERY = {"key", "api_key", "apikey", "access_token", "authorization", "token", "signature", "x-amz-signature"}
 
 

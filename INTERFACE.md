@@ -2,7 +2,15 @@
 
 ## 安装与配置
 
-Python 3.11+。Windows 解压运行 `01_INSTALL.bat` 和 `02_CONFIG.bat`，也可 `pip install x2_research_engine-0.2.0-py3-none-any.whl` 并运行 `x2-research config`。密钥从用户目录 `~/.x2-research/.env` 或系统环境读取。经销商需要 Tavily 和 Gemini，Hunter 用于补充和验证邮箱。YouTube 内容需要 YouTube，Gemini 负责语义匹配及视频理解。网页内容需要 Tavily 和 Gemini。已有导出数据的同事直接读 JSON，可以跳过安装和密钥配置。
+Python 3.11+。Windows 解压运行 `01_INSTALL.bat` 和 `02_CONFIG.bat`，也可 `pip install x2_research_engine-0.3.0-py3-none-any.whl` 并运行 `x2-research config`。密钥从用户目录 `~/.x2-research/.env` 或系统环境读取。经销商及公开网页需要 Tavily 和文本模型（已配 DeepSeek 时优先使用 DeepSeek，否则使用 Gemini），Exa、SearXNG、Brave、Vane 可选用于扩展网页发现，Hunter 用于补充和验证邮箱。YouTube 内容需要 YouTube Data API，文本模型负责语义匹配，Gemini 用于直接视频理解。已有导出数据的同事直接读 JSON，可以跳过安装和密钥配置。
+
+## C 版 Sales Agent
+
+business 请求可加 agent 对象，见 [示例](examples/sales.json)。未传或为空时使用旧工作流。country 和 industry 是结构化主条件，goal 是 1–500 字的调研目标。rounds 为 1–4，默认 3。max_calls 为 1–150，默认 45，按本进程实际发出的 HTTP 请求计数，含重试、模型、搜索、正文和邮箱。Vane 在服务内部的请求不计入。allowed_domains 和 blocked_domains 为可选域名数组，各最多 40 项，对候选官网和子域名生效，排除优先，不限制第三方服务内部检索。智能体每轮最多三条新查询、六个候选域名，如需更多可分批运行。
+
+Python 调用 run_research(request)，CLI 用 run examples/sales.json --json，MCP 用 find_distributors 或 run_research。仅实查触发规划。实查重新读取官网，only_new 仍跳过既有公司。结果保留 v1，stats 增加 agent_rounds、agent_queries、agent_stop、multi_page_dealers。停止原因包括 target_reached、round_limit、call_limit、no_new_query。上游应判断 status 和 errors，不能只看计数。
+
+有收录时用 manifest.files 定位 sales_evidence.json，通过 company_id 关联 dealers.json。每条包含 round、discovered_by、pages 及 citations，引用包含 url、quote、supports（market 当地经营，sales 产品销售）。多页可能来自同一个网站。MCP 返回清单和结构化结果，原文证据文件在服务端，跨机器需共享输出目录或由宿主应用传递。不要将模拟结果写入真实 CRM。
 
 ## 标准输入
 

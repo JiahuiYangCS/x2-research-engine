@@ -25,7 +25,7 @@ from .schemas import (
     REQUEST, Blueprint, BriefResult, BusinessRequest, Content, ContentRequest, ContentResult, DealerActivity,
     DealerResult, Manifest, utcnow,
 )
-from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow
+from .web_trace import PROVIDER_LABELS as PROVIDERS, read_trace, show_timeline, show_workflow, timeline_widgets
 
 BUSINESS_TYPES = {
     "all": ("All types", "所有类型"), "dealer": ("Dealer", "经销商"),
@@ -53,13 +53,32 @@ PROGRESS = {
     "Loading verified businesses from saved jobs": "正在读取已保存的企业记录，查找可直接复用的结果。",
     "Previous completed tasks in this scope:": "读取到的同范围历史任务数",
     "Loading offline demonstration data": "正在加载离线演示数据。本轮不会向第三方 API 发请求。",
-    "Searching for official business websites": "正在用 Tavily 搜索企业官网和销售页面。",
-    "Tavily search query:": "Tavily 搜索词进度",
+    "Searching for official business websites": "正在通过已配置的搜索服务查找企业官网和销售页面。",
+    "Tavily search query:": "网页搜索词进度",
+    "Web search query:": "网页搜索词进度",
+    "Search results from ": "搜索候选返回 · ",
+    "Search service unavailable: ": "搜索服务不可用 · ",
+    "Web search input: ": "搜索指令 · ",
+    "Search plan: ": "本轮启用的网页搜索服务 · ",
+    "Search service skipped: ": "跳过未配置的搜索服务 · ",
+    "Calling search service: ": "调用搜索服务 · ",
+    "Returned links from ": "服务返回链接 · ",
+    "Merged search results: ": "多源合并去重 · ",
+    "Extract webpage text: ": "提取网页正文 · ",
+    "Extracted webpage text: ": "正文提取结果 · ",
+    "Model task: ": "执行模型任务 · ",
+    "Model output validated: ": "模型输出通过结构校验 · ",
+    "Finding public business email in official pages: ": "从官网查找公开商务邮箱 · ",
+    "Business email result: ": "商务邮箱处理结果 · ",
+    "Research issue: ": "执行异常 · ",
+    "YouTube search input: ": "YouTube 搜索指令 · ",
+    "YouTube details input: ": "YouTube 详情请求 · ",
     "Candidate domains selected for page retrieval:": "筛选后准备提取页面的候选域名数",
     "Tavily retrieving official pages for domains:": "Tavily 正在提取首页、业务和联系方式 · 涉及域名数",
     "Readable website pages retrieved:": "成功提取的企业网页数",
     "Domains with readable pages for Gemini:": "有可读证据、可提交 Gemini 核验的候选域名数",
-    "Checking candidate": "Gemini 正在分批核验企业地区、行业与销售证据 · 候选序号",
+    "Domains with readable pages for model review:": "有可读证据、可提交模型核验的候选域名数",
+    "Checking candidate": "正在分批核验企业地区、行业与销售证据 · 候选序号",
     "Looking up a public business email with Hunter": "官网未找到通用商务邮箱，正在通过 Hunter 补查公开地址。",
     "Verifying a public business email with Hunter": "正在用 Hunter 验证找到的商务邮箱。",
     "Businesses retained after evidence checks:": "通过证据核验并保留的企业数",
@@ -69,10 +88,11 @@ PROGRESS = {
     "YouTube video IDs returned in this batch:": "本批 YouTube 搜索返回的视频 ID 数",
     "YouTube videos matching date and type in this batch:": "此批去重后符合日期和类型的 YouTube 视频数",
     "Checking YouTube titles and descriptions with keywords": "改用标题和简介关键词做相关性筛选。",
-    "Searching recent public web content": "正在用 Tavily 查找近期公开网页。",
+    "Searching recent public web content": "正在通过已配置的搜索服务查找近期公开网页。",
     "Web pages selected for retrieval with Tavily:": "选入 Tavily 正文提取的网页数",
     "Retrieving Tavily web pages:": "Tavily 正在提取网页 · 候选序号",
     "Verifying webpage relevance and date with Gemini, readable page:": "Gemini 正在核验主题相关性和发布日期证据 · 可读网页序号",
+    "Verifying webpage relevance and date:": "模型正在核验主题相关性和发布日期证据 · 可读网页序号",
     "YouTube videos retained before the result limit:": "应用单轮上限前保留的相关 YouTube 视频数",
     "Web results retained before the result limit:": "应用单轮上限前通过核验的网页数",
     "Analyzing video": "正在尝试生成视频分析 · 视频序号",
@@ -97,7 +117,7 @@ EMAIL_STATUSES = {
 }
 PROGRESS_PHASES = (
     (20, ("Checking previous", "Loading offline", "Loading verified"), ("Loading search scope", "读取检索范围")),
-    (35, ("Searching", "Tavily search query", "YouTube video IDs"), ("Searching sources", "搜索来源")),
+    (35, ("Searching", "Web search query", "YouTube video IDs"), ("Searching sources", "搜索来源")),
     (55, ("Tavily retrieving", "Retrieving Tavily", "YouTube videos matching"),
      ("Retrieving candidate details", "读取候选详情")),
     (75, ("Checking candidate", "Verifying webpage", "Analyzing video", "Checking YouTube"),
@@ -163,7 +183,7 @@ def explain_empty_dealer_job(manifest, stats, tr):
     for key, en, zh in (
         ("candidate_domains", "selected for page retrieval", "安排提取网页"),
         ("readable_domains", "with readable pages", "有可读网页"),
-        ("dealer_decisions", "screened by Gemini", "完成 Gemini 核验"),
+        ("dealer_decisions", "screened by model", "完成模型核验"),
     ):
         if key in stats:
             count = stats[key]
@@ -216,6 +236,10 @@ def register_filter(label, options, key, tr, format_func=str):
 def register_table(rows, labels, columns, key, tr):
     counts = Counter(row["_kind"] for row in rows)
     st.caption(" · ".join(f"{label} {counts[kind]}" for kind, label in labels.items()))
+    keyword = st.text_input(tr("Search records", "在累计记录中查找"), key=f"{key}-keyword").strip().casefold()
+    if keyword:
+        rows = [row for row in rows if any(keyword in str(value).casefold() for field, value in row.items()
+                                           if field != "_kind")]
     if not rows:
         st.info(tr("No records match these filters.", "没有符合当前筛选条件的记录。"))
         return []
@@ -229,12 +253,14 @@ def register_table(rows, labels, columns, key, tr):
                                step=1, key=f"{key}-page")
     start = (page - 1) * size
     visible = rows[start:start + size]
+    st.caption(tr(f"Showing {start + 1}–{start + len(visible)} of {len(rows)} matching records",
+                  f"显示第 {start + 1}–{start + len(visible)} 条，共 {len(rows)} 条匹配记录"))
     frame = DataFrame(visible)
     frame.insert(0, "number", range(start + 1, start + len(frame) + 1))
     styling = frame.drop(columns="_kind").style.apply(
         lambda row: [f"background-color: {colors[frame.at[row.name, '_kind']]}; color: #18212f"] * len(row), axis=1,
     )
-    st.dataframe(styling, hide_index=True, column_config={
+    st.dataframe(styling, hide_index=True, height=450, column_config={
         "number": st.column_config.NumberColumn(tr("No.", "序号"), width="small", format="%d"),
         "group": st.column_config.TextColumn(tr("Color and meaning", "颜色与含义"), width="medium"),
         "link": st.column_config.LinkColumn(tr("Link", "链接"), display_text=tr("Open", "打开链接")),
@@ -504,6 +530,10 @@ def display_result(directory, manifest, stats, tr):
             f"Related history: {stats['history_runs']} runs · {stats['skipped_seen']} previously seen candidates skipped",
             f"参考 {stats['history_runs']} 次同范围任务 · 跳过 {stats['skipped_seen']} 个已见候选",
         ))
+    if stats.get("text_provider") and stats.get("text_model"):
+        model = f"{PROVIDERS.get(stats['text_provider'], stats['text_provider'])} / {stats['text_model']}"
+        st.caption(tr(f"Text model used for this task · {model}", f"本轮实际使用的文本模型 · {model}"))
+    show_search_contributions(stats, tr)
     if reused := stats.get("reused_queued_content"):
         st.caption(tr(f"Included {reused} results from the verified queue.",
                       f"本轮从已核验队列收录了 {reused} 条。"))
@@ -526,6 +556,16 @@ def display_result(directory, manifest, stats, tr):
         ))
     if manifest.task_type == "business":
         display_dealer_results(rows, directory, manifest, tr)
+        if "sales_evidence.json" in manifest.files:
+            evidence = read_items(artifact(directory, manifest.files["sales_evidence.json"]))
+            companies = {r["company_id"]: r["name"] for r in rows}
+            with st.expander(tr("Verified page excerpts", "官网原文与来源"), expanded=True):
+                for record in evidence:
+                    st.text(companies.get(record["company_id"], "") + " · " + ", ".join(record["discovered_by"]))
+                    for citation in record["citations"]:
+                        st.text(citation.get("supports", "") + " · " + citation["quote"])
+                        if safe_url := normalize_url(citation.get("url")):
+                            st.link_button(safe_url[:85], safe_url)
     else:
         display_content_results(rows, directory, manifest, tr)
     downloads = sorted(manifest.files.items(), key=lambda item: item[0] in ("request.json", "manifest.json"))
@@ -563,22 +603,33 @@ def research_form(kind, tr, chinese, *, modes, live_default):
                         format_func=lambda value: tr("Mock Mode", "模拟模式") if value == "mock"
                         else tr("Live Mode", "实查模式"))
         params = {"task_type": kind}
+        first, second = st.columns(2)
         if kind == "business":
+            goal = st.text_input(tr("Sales Agent · research goal", "Sales Agent · 一句话调研目标"),
+                                 placeholder=tr("Leave empty for classic search", "例如：寻找有实体门店、在售 FPV 配件的经销商。留空使用经典检索。"),
+                                 max_chars=500)
+            left, right = st.columns(2)
+            rounds = left.number_input(tr("Agent rounds", "最多搜索轮数"), 1, 4, 3)
+            calls = right.number_input(tr("Agent call budget", "外部请求次数上限"), 1, 150, 45)
+            st.caption(tr("Select the target country and industry. Agent mode rechecks websites in live runs.",
+                          "请同时选择目标国家和行业。实查时智能体会重新核验官网，模拟模式只演示数据格式。"))
+            if goal.strip():
+                params["agent"] = dict(goal=goal, rounds=rounds, max_calls=calls)
             params.update(
                 country=country,
-                industry=st.text_input(tr("Industry", "行业"), "FPV drone"),
-                business_type=st.selectbox(tr("Business type", "企业类型"), tuple(BUSINESS_TYPES),
+                industry=first.text_input(tr("Industry", "行业"), "FPV drone"),
+                business_type=second.selectbox(tr("Business type", "企业类型"), tuple(BUSINESS_TYPES),
                                            format_func=lambda value: tr(*BUSINESS_TYPES[value])),
-                find_email=st.checkbox(tr("Find business emails", "查找商务邮箱"), True),
-                verify_email=st.checkbox(tr("Verify with Hunter if configured", "已配置 Hunter 时验证邮箱"), True),
+                find_email=first.checkbox(tr("Find business emails", "查找商务邮箱"), True),
+                verify_email=second.checkbox(tr("Verify with Hunter if configured", "已配置 Hunter 时验证邮箱"), True),
             )
         else:
             params.update(
-                topic=st.text_input(tr("Topic", "主题"), "FPV drone"),
-                platform=st.selectbox(tr("Platform", "平台"), tuple(PLATFORMS),
+                topic=first.text_input(tr("Topic", "主题"), "FPV drone"),
+                platform=second.selectbox(tr("Platform", "平台"), tuple(PLATFORMS),
                                       format_func=lambda value: tr(*PLATFORMS[value])),
-                days=st.selectbox(tr("Lookback days", "回溯天数"), (7, 30, 90), index=1),
-                content_type=st.selectbox(tr("Content type", "内容类型"), tuple(CONTENT_TYPES),
+                days=first.selectbox(tr("Lookback days", "回溯天数"), (7, 30, 90), index=1),
+                content_type=second.selectbox(tr("Content type", "内容类型"), tuple(CONTENT_TYPES),
                                          format_func=lambda value: tr(*CONTENT_TYPES[value])),
                 analyze_top=st.number_input(
                     tr("Videos to analyze in detail", "最多详细分析几个视频"), 0, 25, 10,
@@ -606,8 +657,9 @@ def research_form(kind, tr, chinese, *, modes, live_default):
 def configuration(manager, tr):
     status = manager.status()
     st.code(status["config_file"], language=None)
-    st.caption(tr("This .env file is shared with the TUI. The .env.example file is a template.",
-                  "此 .env 文件与终端菜单共用。.env.example 是示例模板。"))
+    st.caption(tr("This .env file is shared with the TUI. The .env.example file is a template. Exa requires an API key. "
+                  "SearXNG requires a base URL with JSON output enabled. Vane requires a base URL with chat and embedding models configured.",
+                  "此 .env 文件与终端菜单共用。.env.example 是示例模板。Exa 需要 API Key，SearXNG 需要开启 JSON 输出的服务地址，Vane 需要已配置聊天及嵌入模型的服务地址。"))
     st.dataframe([
         {tr("Service", "服务"): PROVIDERS[name],
          tr("Configuration", "配置状态"): tr("Configured", "已配置") if state["configured"] else tr("Missing", "未配置"),
@@ -615,6 +667,8 @@ def configuration(manager, tr):
                                  "local": tr("Local file", "本地文件"), None: "—"}[state["source"]]}
         for name, state in status["services"].items()
     ], hide_index=True)
+    st.caption(tr(f"Active text model · {status['models']['text_provider']}/{status['models']['text']}",
+                  f"当前文本模型 · {status['models']['text_provider']}/{status['models']['text']}"))
     st.caption(tr(f"Gemini video request timeout · {status['video_timeout_seconds']} seconds",
                   f"Gemini 视频请求超时 · {status['video_timeout_seconds']} 秒"))
     if st.get_option("server.address") not in LOCAL_ADDRESSES:
@@ -623,8 +677,8 @@ def configuration(manager, tr):
         return
     try:
         with st.form("save-keys", clear_on_submit=True):
-            st.caption(tr("Enter only the keys you want to set or replace.", "只填要新增或替换的密钥。"))
-            values = {env: st.text_input(PROVIDERS[provider], type="password", key=f"secret-{env}")
+            st.caption(tr("Enter only the keys or service URLs you want to set or replace.", "只填要新增或替换的密钥或服务地址。"))
+            values = {env: st.text_input(PROVIDERS[provider] + (" URL" if provider in ("searxng", "vane") else ""), type="password", key=f"secret-{env}")
                       for provider, env in KEY_NAMES.items()}
             if st.form_submit_button(tr("Save keys", "保存密钥")):
                 manager.update({key: value for key, value in values.items() if value.strip()})
@@ -636,10 +690,11 @@ def configuration(manager, tr):
             manager.update({KEY_NAMES[provider]: None})
             st.rerun()
         with st.form("models"):
-            text_model = st.text_input(tr("Gemini text model", "Gemini 文本模型"), status["models"]["text"])
+            text_model = st.text_input(tr("Gemini text model", "Gemini 文本模型"), status["models"]["gemini_text"])
+            deepseek_model = st.text_input(tr("DeepSeek text model", "DeepSeek 文本模型"), status["models"]["deepseek"])
             video_model = st.text_input(tr("Gemini video model", "Gemini 视频模型"), status["models"]["video"])
             if st.form_submit_button(tr("Save models", "保存模型配置")):
-                manager.update({"GEMINI_MODEL": text_model, "GEMINI_VIDEO_MODEL": video_model})
+                manager.update({"GEMINI_MODEL": text_model, "GEMINI_VIDEO_MODEL": video_model, "DEEPSEEK_MODEL": deepseek_model})
                 st.rerun()
         tested = st.selectbox(tr("Connection to test", "要测试的连接"), ("all", *KEY_NAMES),
                               format_func=lambda key: PROVIDERS.get(key, tr("All configured services", "所有已配置服务")))
@@ -687,6 +742,21 @@ def integrations(manager, tr, output_dir=None):
 
 def localized_progress(message, chinese):
     if chinese:
+        if message.startswith("Model task: "):
+            for english, translation in (
+                ("verify company identity and local sales evidence", "核验企业身份、本地经营与销售证据"),
+                ("classify video title and description relevance", "判断视频标题和简介的主题相关性"),
+                ("verify web relevance, publication date and summarize", "核验网页主题、发布日期并归纳摘要"),
+                ("analyze video visuals and audio", "分析视频画面和声音"),
+            ):
+                message = message.replace(english, translation)
+        if message.startswith("Candidate decision: "):
+            parts = message.removeprefix("Candidate decision: ").split(" | ", 3)
+            if len(parts) == 4:
+                outcome, reason, label, target = parts
+                status = CANDIDATE_OUTCOMES.get(outcome, (outcome, outcome))[1]
+                detail = CANDIDATE_REASONS.get(reason, (reason, reason))[1]
+                return f"候选判定 · {status} · {detail} · {label} · {target}"
         for text, translated in PROGRESS.items():
             if message.startswith(text):
                 message = translated + message[len(text):]
@@ -719,6 +789,9 @@ def show_research_scope(data, settings, mock, tr):
             f"Up to {limit * 3} website candidates can enter review this run.",
             f"本轮最多安排 {limit * 3} 个网站候选进入核验。",
         ))
+    if not mock:
+        st.caption(tr(f"Text analysis · {settings.text_provider}/{settings.text_model}",
+                      f"文本分析 · {settings.text_provider}/{settings.text_model}"))
 
 
 def show_research_summary(result, elapsed, tr):
@@ -742,6 +815,23 @@ def show_research_summary(result, elapsed, tr):
     for error in result.errors:
         message = tr(error.message, ERRORS.get(error.code, error.message))
         st.warning(f"{PROVIDERS.get(error.provider, error.provider) or tr('Research', '检索')} · {message}")
+
+
+def show_search_contributions(stats, tr):
+    if "agent_rounds" in stats:
+        st.info(tr("Agent rounds / stop reason", "实际检索轮数 / 停止原因") +
+                f" · {stats['agent_rounds']} / {stats['agent_stop']}")
+    if "search_hits" not in stats:
+        return
+    st.markdown(tr("**Web search contributions**", "**网页搜索服务贡献**"))
+    st.caption(tr("A source may be found by multiple services. Counts include only actual returned candidates.",
+                  "同一来源可能由多个服务发现，以下统计来自实际返回的候选。"))
+    st.dataframe([
+        {tr("Service", "服务"): PROVIDERS[name], tr("Returned hits", "返回次数"): stats["search_hits"][name],
+         tr("Unique candidate URLs", "去重候选链接"): stats["search_candidates"].get(name, 0),
+         tr("Retained results", "最终收录贡献"): stats["search_retained"].get(name, 0)}
+        for name in stats["search_hits"]
+    ], hide_index=True)
 
 
 def show_candidate_table(events, tr, result=None):
@@ -793,6 +883,28 @@ def show_candidate_table(events, tr, result=None):
         })
 
 
+def show_search_services(settings, tr):
+    st.subheader(tr("Web search services", "网页搜索服务"))
+    descriptions = {
+        "tavily": ("Search and extract original webpages", "网页搜索、原文提取"),
+        "exa": ("Semantic search · API key", "语义搜索 · API Key"),
+        "searxng": ("Aggregated search · instance URL", "聚合搜索 · 实例地址"),
+        "brave": ("Independent web index · API key", "独立网页索引 · API Key"),
+        "vane": ("AI search citations · instance URL", "AI 检索引用 · 实例地址"),
+    }
+    for column, (name, description) in zip(st.columns(len(descriptions)), descriptions.items()):
+        with column.container(border=True):
+            st.markdown(f"**{PROVIDERS[name]}**")
+            if settings.keys.get(name):
+                st.success(tr("Configured · called during web search", "已配置 · 网页实查时调用"))
+            else:
+                st.warning(tr("Missing configuration", "待配置 · 暂未调用"))
+            st.caption(tr(*description))
+    st.caption(tr(f"Text analysis model · {PROVIDERS[settings.text_provider]} / {settings.text_model}. "
+                  "Gemini is used for direct video analysis when available.",
+                  f"文本分析模型 · {PROVIDERS[settings.text_provider]} / {settings.text_model}。直接视频分析使用 Gemini（已配置时）。"))
+
+
 def run_with_progress(data, settings, mock, output_dir, tr, chinese, observe, *, archive_dir=None):
     events = {}
     with st.status(tr("Running research", "正在检索"), expanded=True) as state:
@@ -801,17 +913,19 @@ def run_with_progress(data, settings, mock, output_dir, tr, chinese, observe, *,
         show_research_scope(data, settings, mock, tr)
         candidates_view = st.empty()
         phase = 0
+        shown_events = {}
 
         def show_step(message):
-            nonlocal phase
+            nonlocal phase, shown_events
             for value, prefixes, label in PROGRESS_PHASES:
                 if value > phase and message.startswith(prefixes):
                     phase = value
                     bar.progress(value, text=f"{tr('Stage progress', '阶段进度')} · {tr(*label)}")
-            if events:
+            if events != shown_events:
                 with candidates_view.container():
                     show_candidate_table(events, tr)
-            st.write(localized_progress(message, chinese))
+                shown_events = events.copy()
+            # The trace records every progress message in the fixed-height terminal.
 
         result = run_research(data, mock=mock, config=settings.path, output_dir=output_dir, archive_dir=archive_dir,
                               progress=show_step, candidates=lambda event: events.update({event.key: event}),
@@ -836,10 +950,11 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
         st.error(tr("Review the local configuration in API Configuration.", "请在「API 密钥配置」核对运行配置。"))
         return
     keys = settings.keys
-    web_available = bool(keys["tavily"] and keys["gemini"])
+    web_available = bool(keys["tavily"] and keys[settings.text_provider])
     youtube_available = bool(keys["youtube"])
     live_available = web_available if section == "business" else web_available or youtube_available
-    live_default = local and (web_available if section == "business" else youtube_available and bool(keys["gemini"]))
+    live_default = local and (web_available if section == "business" else youtube_available and bool(keys[settings.text_provider]))
+    show_search_services(settings, tr)
     if live_only and not live_available:
         st.info(tr(
             "Live research is unavailable until this deployment's API keys are configured.",
@@ -866,16 +981,15 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
             submitted = ({**prior, "only_new": True, "limit": min(prior["limit"], queued)}, False)
         elif section == "business":
             submitted = ({**prior, "only_new": False}, False)
-    result_area = st.container()
-    with st.container():
+    with st.container(border=True):
         mock_mode = submitted[1] if submitted else previous.is_mock if previous else None
-        show_workflow(section, tr, mock=mock_mode)
-        timeline = st.empty()
+        show_workflow(section, tr, mock=mock_mode, text_provider=settings.text_provider)
+        timeline = timeline_widgets(tr)
+    result_area = st.container()
     entries = {}
 
     def render_timeline(records):
-        with timeline.container():
-            show_timeline(records, tr, lambda message: localized_progress(message, chinese))
+        show_timeline(records, tr, lambda message: localized_progress(message, chinese), timeline)
 
     def observe(entry):
         entries[entry.sequence] = entry
@@ -935,6 +1049,11 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
 @st.fragment
 def research_register(manager, tr, output_dir, archive):
     st.divider()
+    with st.container(border=True):
+        _research_register(manager, tr, output_dir, archive)
+
+
+def _research_register(manager, tr, output_dir, archive):
     st.header(tr("Cumulative research records", "累计检索记录"))
 
     def save_record_type():
@@ -988,7 +1107,7 @@ def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
         item_file = "dealers.json" if manifest.task_type == "business" else "content.json"
         stats = json.loads(artifact(directory, manifest.files[item_file]).read_text(encoding="utf-8"))["stats"]
         display_result(directory, manifest, stats, tr)
-        show_workflow(manifest.task_type, tr, mock=manifest.is_mock)
+        show_workflow(manifest.task_type, tr, mock=manifest.is_mock, text_provider=stats.get("text_provider"))
         show_timeline(read_trace(directory, manifest), tr, lambda message: localized_progress(message, chinese))
     else:
         if run_form(section, manager, tr, chinese, live_only=live_only, output_dir=output_dir, archive=archive):
@@ -996,13 +1115,20 @@ def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
 
 
 def main():
-    st.set_page_config(page_title="X2 Research Engine", layout="wide")
+    st.set_page_config(page_title="X2 Research Agent Sales · C", layout="wide")
+    st.html("""<style>
+        .st-key-research-terminal {background-color: #142033; border-radius: 0.5rem;}
+        .st-key-research-terminal [data-testid="stText"] {font-size: 0.82rem;}
+        .st-key-research-terminal [data-testid="stText"],
+        .st-key-research-terminal [data-testid="stText"] * {color: #f5f9ff !important;}
+        .st-key-research-terminal [data-testid="stText"] pre {white-space: pre-wrap; overflow-wrap: anywhere;}
+    </style>""")
     chinese = st.sidebar.radio("语言 / Language", ("简体中文", "English"), key="ui-language") == "简体中文"
 
     def tr(en, zh):
         return zh if chinese else en
 
-    st.title("X2 Research Engine")
+    st.title("X2 Research Agent Sales · C")
     manager = ConfigManager()
     live_only = os.environ.get("X2_STREAMLIT_LIVE_ONLY") == "1"
     output_dir = None

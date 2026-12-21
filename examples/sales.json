@@ -1,0 +1,13 @@
+{
+  "task_type": "business",
+  "country": "ES",
+  "industry": "FPV drone",
+  "limit": 2,
+  "find_email": false,
+  "verify_email": false,
+  "agent": {
+    "goal": "寻找西班牙在售 FPV 无人机配件的本地经销商，核实官网。",
+    "rounds": 2,
+    "max_calls": 30
+  }
+}

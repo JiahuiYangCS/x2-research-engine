@@ -38,7 +38,7 @@ def configuration_menu(manager):
         print(f"\nShared API key file: {manager.path}")
         print("The .env.example file is a template. Input is hidden when entering keys.")
         print("\nAPI Key Configuration\n1. Status\n2. Add or replace key\n3. Delete key"
-              "\n4. Configure all keys\n5. Test one or all configured APIs\n6. Gemini models\n0. Back")
+              "\n4. Configure all keys\n5. Test one or all configured APIs\n6. Model configuration\n0. Back")
         try:
             action = input("Select an option: ").strip()
             if action == "0":
@@ -46,20 +46,21 @@ def configuration_menu(manager):
             if action == "1":
                 show(manager.status())
             elif action in ("2", "3"):
-                provider = ask("Service (tavily/gemini/hunter/youtube)", "gemini").lower()
+                provider = ask(f"Service ({'/'.join(KEY_NAMES)})", "gemini").lower()
                 if provider not in KEY_NAMES:
                     raise ValueError("Unknown service.")
-                value = getpass.getpass("API key (blank keeps current): ") if action == "2" else None
+                label = "Service URL" if provider in ("searxng", "vane") else "API key"
+                value = getpass.getpass(f"{label} (blank keeps current): ") if action == "2" else None
                 if action == "3" or value.strip():
                     manager.update({KEY_NAMES[provider]: value})
                 show(manager.status())
             elif action == "4":
-                values = {key: getpass.getpass(f"{name} API key (blank keeps current): ")
+                values = {key: getpass.getpass(f"{name} {'service URL' if name in ('searxng', 'vane') else 'API key'} (blank keeps current): ")
                           for name, key in KEY_NAMES.items()}
                 manager.update({k: v for k, v in values.items() if v.strip()})
                 show(manager.status())
             elif action == "5":
-                provider = ask("Service (all/tavily/gemini/hunter/youtube)", "all").lower()
+                provider = ask(f"Service (all/{'/'.join(KEY_NAMES)})", "all").lower()
                 if provider not in ("all", *KEY_NAMES):
                     raise ValueError("Unknown service.")
                 if toggle("Run live connection test now? API quota may be used", False):
@@ -68,7 +69,8 @@ def configuration_menu(manager):
                 settings = manager.settings()
                 text = ask("Gemini text model", settings.model)
                 video = ask("Gemini video model", settings.video_model)
-                manager.update({"GEMINI_MODEL": text, "GEMINI_VIDEO_MODEL": video})
+                deepseek = ask("DeepSeek text model", settings.deepseek_model)
+                manager.update({"GEMINI_MODEL": text, "GEMINI_VIDEO_MODEL": video, "DEEPSEEK_MODEL": deepseek})
             else:
                 print("Choose a listed option.")
         except (ValueError, OSError, subprocess.SubprocessError):

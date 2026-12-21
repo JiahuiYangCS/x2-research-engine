@@ -36,6 +36,7 @@ def run_research(request, *, output_dir=None, mock=False, config=None, progress=
 def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline, archive_dir):
     stamp = utcnow()
     notes, items, briefs, dealer_activity = [], [], [], []
+    sales_evidence = []
     stats = {"requested_count": req.limit}
     status, settings, history = None, None, None
     observations, content_observations, content_queue = [], [], []
@@ -54,12 +55,14 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline,
             ctx = ResearchContext(settings, stamp, notify, history, candidates, timeline)
             items, briefs, notes, dealer_activity = ctx.items, ctx.briefs, ctx.errors, ctx.dealer_activity
             content_queue = ctx.content_queue
+            sales_evidence = ctx.sales_evidence
             try:
                 (business.workflow if req.task_type == "business" else content.workflow)(req, ctx)
             finally:
                 ctx.close()
                 stats.update(ctx.stats, provider_attempts=dict(ctx.budget.attempts))
                 stats.update(ctx.candidate_stats())
+                stats.update(ctx.search_stats(req.task_type))
                 if req.task_type == "business":
                     observations = [
                         DealerObservation(domain=host, label=ctx.candidate_labels[host], outcome=outcome,
@@ -126,6 +129,8 @@ def _execute(req, output_dir, mock, config, notify, stack, candidates, timeline,
         if entry.status == "running":
             timeline.finish(entry, "interrupted")
     result._trace = timeline.entries
+    if sales_evidence:
+        result._sales_evidence = settings.redact(sales_evidence)
     if settings:
         try:
             notify("Writing validated output files")

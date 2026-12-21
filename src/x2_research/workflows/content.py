@@ -50,12 +50,13 @@ def matches(req, kind):
 
 
 def youtube_items(req, ctx, cutoff, queued_urls):
-    has_model = ctx.available("gemini")
+    has_model = ctx.available_text()
     history = ctx.history
     searches = (("date", 1), ("viewCount", 1)) if history and history.previous_runs else (("viewCount", 2),)
     seen = set()
     items = []
     for order, page_count in searches:
+        ctx.progress(f"YouTube search input: {req.topic} | sort={order} | after={cutoff.date()} | pages={page_count}")
         pages = ctx.youtube.search(req.topic, cutoff, max(10, req.limit * 2), order=order, pages=page_count)
         while (ids := ctx.call(lambda: next(pages, None))) is not None:
             new_ids = [code for code in ids if code not in seen]
@@ -71,6 +72,7 @@ def youtube_items(req, ctx, cutoff, queued_urls):
                     requested.append(code)
                     ctx.candidate(url, f"YouTube · {code}", "found", "video_details")
             ctx.progress(f"YouTube video IDs returned in this batch: {len(ids)}")
+            ctx.progress(f"YouTube details input: {len(requested)} video IDs | " + ", ".join(requested))
             videos = ctx.call(lambda: ctx.youtube.videos(requested, req.topic, ctx.now), [])
             returned_urls = {row.url for row in videos}
             for code in requested:
@@ -90,7 +92,7 @@ def youtube_items(req, ctx, cutoff, queued_urls):
             data = {"topic": req.topic, "notes": req.notes, "videos": [
                 {"id": str(row.content_id), "title": row.title, "description": (row.description or "")[:500]}
                 for row in eligible]}
-            relevant = ctx.call(lambda: ctx.gemini.structured(
+            relevant = ctx.call(lambda: ctx.structured(
                 json.dumps(data, ensure_ascii=False), VIDEO_RELEVANCE, Relevance)) if has_model else None
             if relevant is not None:
                 accepted = set(relevant.relevant_ids)
@@ -110,7 +112,7 @@ def youtube_items(req, ctx, cutoff, queued_urls):
 
 
 def web_items(req, ctx, cutoff, queued_urls):
-    if not all([ctx.available("tavily"), ctx.available("gemini")]):
+    if not all([ctx.available("tavily"), ctx.available_text()]):
         return []
     sources = {}
     suffixes = {
@@ -132,8 +134,7 @@ def web_items(req, ctx, cutoff, queued_urls):
         variants = alternatives[req.content_type]
         terms = (terms[0], variants[(ctx.history.previous_runs - 1) % len(variants)])
     for suffix in terms:
-        for page in ctx.call(lambda: ctx.tavily.search_web(f"{req.topic} {suffix}", min(20, req.limit * 2),
-                                                          days=req.days), []):
+        for page in ctx.search_web(f"{req.topic} {suffix}", min(20, req.limit * 2), days=req.days):
             if page.url in queued_urls:
                 continue
             if domain(page.url) not in ("youtube.com", "youtu.be", "m.youtube.com"):
@@ -154,7 +155,7 @@ def web_items(req, ctx, cutoff, queued_urls):
     for start in range(0, len(candidates), 15):
         batch = candidates[start:start + 15]
         ctx.progress(f"Retrieving Tavily web pages: {start + 1}-{start + len(batch)}/{len(candidates)}")
-        extracted = ctx.call(lambda: ctx.tavily.extract_page(batch), [])
+        extracted = ctx.extract_pages(batch)
         available = {page.url for page in extracted if not page.failed and page.text}
         for url in set(batch) - available:
             ctx.candidate(url, sources[url].title or domain(url), "unavailable", "page_unavailable")
@@ -164,10 +165,10 @@ def web_items(req, ctx, cutoff, queued_urls):
             checked += 1
             label = sources[page.url].title or page.title or domain(page.url)
             ctx.candidate(page.url, label, "checking", "relevance")
-            ctx.progress(f"Verifying webpage relevance and date with Gemini, readable page: {checked}")
+            ctx.progress(f"Verifying webpage relevance and date: {checked} | {page.url}")
             data = json.dumps({"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
                                "body": page.text, "url": page.url}, ensure_ascii=False)
-            info = ctx.call(lambda: ctx.gemini.structured(data, WEB_CONTENT, WebDescription))
+            info = ctx.call(lambda: ctx.structured(data, WEB_CONTENT, WebDescription))
             if not info:
                 ctx.candidate(page.url, label, "unavailable", "verification_unavailable")
                 continue
@@ -205,7 +206,7 @@ def analyze(item, ctx):
     can_watch = item.platform == "youtube" and 0 < (item.duration_seconds or 0) <= 1200
     observed = None
     if can_watch and ctx.available("gemini"):
-        observed = ctx.call(lambda: ctx.gemini.structured(
+        observed = ctx.call(lambda: ctx.structured(
             json.dumps(metadata, ensure_ascii=False), VIDEO, VideoDescription, video_url=item.url))
     if observed and observed.media_observed:
         details = observed.model_dump(exclude={"media_observed"})

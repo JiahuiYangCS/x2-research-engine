@@ -47,6 +47,9 @@ def parser(machine=False):
     run = add("run")
     run.add_argument("input", nargs="?")
     business = add("business")
+    business.add_argument("--goal", help="Enable adaptive Sales Agent research")
+    business.add_argument("--rounds", default=3, type=int)
+    business.add_argument("--max-calls", default=45, type=int)
     business.add_argument("--country", default="JP")
     business.add_argument("--industry", default="FPV drone")
     business.add_argument("--business-type", choices=["all", "dealer", "distributor", "agent", "wholesaler", "retailer"], default="all")
@@ -70,6 +73,7 @@ def parser(machine=False):
     config.add_argument("service", choices=["all", *KEY_NAMES], nargs="?")
     config.add_argument("--text-model")
     config.add_argument("--video-model")
+    config.add_argument("--deepseek-model")
     return cli
 
 
@@ -105,6 +109,7 @@ def configure(args, machine):
     elif action == "models":
         changes = {key: value for key, value in (
             ("GEMINI_MODEL", args.text_model), ("GEMINI_VIDEO_MODEL", args.video_model),
+            ("DEEPSEEK_MODEL", args.deepseek_model),
         ) if value is not None}
         manager.update(changes)
         show(manager.status(), machine)
@@ -119,7 +124,8 @@ def configure(args, machine):
         providers = list(KEY_NAMES) if action == "all" else [args.service]
         if any(provider not in KEY_NAMES for provider in providers):
             raise ValueError("Specify one service.")
-        values = {KEY_NAMES[p]: getpass.getpass(f"{p} API key (blank keeps current): ") for p in providers}
+        values = {KEY_NAMES[p]: getpass.getpass(f"{p} {'service URL' if p in ('searxng', 'vane') else 'API key'} (blank keeps current): ")
+                  for p in providers}
         manager.update({k: v for k, v in values.items() if v.strip()})
         show(manager.status(), machine)
     return 0
@@ -161,6 +167,10 @@ def main(argv=None):
         else:
             excluded = {"command", "mock", "config", "output_dir", "json"}
             values = {k: v for k, v in vars(args).items() if k not in excluded}
+            if args.command == "business":
+                options_agent = {k: values.pop(k) for k in ("goal", "rounds", "max_calls")}
+                if options_agent["goal"] is not None:
+                    values["agent"] = options_agent
             result = run_research({"task_type": args.command, **values}, **options)
         if machine:
             show(result.payload(local=True), True)

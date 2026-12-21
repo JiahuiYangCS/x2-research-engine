@@ -30,7 +30,7 @@ def export(root: Path, request, result):
     directory = root / str(result.job_id)
     directory.mkdir(parents=True, exist_ok=False)
     base, model = ("dealers", Dealer) if result.task_type == "business" else ("content", Content)
-    write_json(directory / "request.json", request.model_dump(mode="json"))
+    write_json(directory / "request.json", request.model_dump(mode="json", exclude_none=True))
     write_json(directory / f"{base}.json", result.model_dump(mode="json"))
     write_csv(directory / f"{base}.csv", model, result.items)
     names = ["request.json", f"{base}.json", f"{base}.csv"]
@@ -51,6 +51,11 @@ def export(root: Path, request, result):
             "items": [activity.model_dump(mode="json") for activity in result._dealer_activity],
         })
         names.append("dealer_activity.json")
+    if result._sales_evidence:
+        write_json(directory / "sales_evidence.json", {
+            "job_id": str(result.job_id), "items": result._sales_evidence,
+        })
+        names.append("sales_evidence.json")
     if result._dealer_observations:
         write_json(directory / "dealer_candidates.json", {
             "job_id": str(result.job_id),

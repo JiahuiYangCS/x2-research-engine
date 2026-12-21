@@ -13,6 +13,12 @@ from ..schemas import JobError
 OPERATIONS = {
     ("tavily", "/search"): "tavily_search",
     ("tavily", "/extract"): "tavily_extract",
+    ("brave", "/res/v1/web/search"): "brave_search",
+    ("exa", "/search"): "exa_search",
+    ("searxng", "/search"): "searxng_search",
+    ("vane", "/api/providers"): "vane_models",
+    ("vane", "/api/search"): "vane_search",
+    ("deepseek", "/chat/completions"): "deepseek_text",
     ("youtube", "/youtube/v3/search"): "youtube_search",
     ("youtube", "/youtube/v3/videos"): "youtube_details",
     ("hunter", "/v2/domain-search"): "hunter_lookup",
