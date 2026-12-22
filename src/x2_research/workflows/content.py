@@ -18,6 +18,7 @@ class Relevance(BaseModel):
 
 class WebDescription(BaseModel):
     relevant: bool
+    topic_evidence: str | None = Field(default=None, max_length=500)
     content_type: str | None = None
     title: str | None = None
     creator: str | None = None
@@ -35,6 +36,33 @@ class PageReviews(BaseModel):
     pages: list[PageReview] = Field(max_length=4)
 
 
+TOPIC_PROMPT = WEB_CONTENT + """
+Require the full topic as a main subject. A passing mention is insufficient. For event requests
+such as product releases, require a specific matching event, not a general overview, tutorial,
+proposal or incidental reference to an older event. For every relevant row copy a short continuous
+verbatim topic_evidence excerpt from the body establishing the requested topic and event.
+Preserve punctuation and markup. An article's publication date does not prove a release occurred."""
+RELEASE_QUERY = re.compile(r"\b(?:releases?|launched|launch|changelog)\b|新版发布|版本发布|发布公告|更新日志", re.I)
+RELEASE_EVIDENCE = re.compile(
+    r"\b(?:releas(?:e[ds]?|ing)|launch(?:ed|es)?|announc(?:e[ds]?|ing|ement)|changelog|"
+    r"now available|(?:is|are) (?:now )?out|roll(?:ed|ing) out|ships?|shipped|veröffentlicht|erschienen)\b|"
+    r"发布|發佈|正式推出|上线|更新日志|公開|リリース|출시", re.I)
+
+
+def topical(topic, info, body, title=""):
+    quote = " ".join((info.topic_evidence or "").split())
+    event = RELEASE_QUERY.search(topic)
+    if not quote or quote not in " ".join(body.split()):
+        return False
+    if not event:
+        return True
+    # An incidental release in a tutorial, general overview or history is not a release article.
+    headline = title or body[:180]
+    focused = RELEASE_EVIDENCE.search(headline) or (
+        re.search(r"\b[vV]?\d+\.\d+", headline) and RELEASE_EVIDENCE.search(body[:420]))
+    return bool(focused and RELEASE_EVIDENCE.search(quote))
+
+
 def review_documents(ctx, documents):
     """Batch small sets. A missing or ambiguous ID cannot inherit another page's result."""
     for offset in range(0, len(documents), 4):
@@ -42,7 +70,7 @@ def review_documents(ctx, documents):
         results = {}
         if len(group) >= 3:
             batch = [dict(page=i, **data) for i, (_, _, data) in enumerate(group, 1)]
-            prompt = WEB_CONTENT + """
+            prompt = TOPIC_PROMPT + """
 Review each document separately. Use its page number unchanged. Return exactly one row per page.
 Use only the text belonging to this page, including for dates and quotes. Never transfer facts.
 Return relevant=false without a summary when the source cannot establish relevance and date.
@@ -56,7 +84,7 @@ For suitable sources give a concise summary and the concrete key points."""
         for num, (page, label, data) in enumerate(group, 1):
             info = results.get(num)
             if info is None and ctx.budget.remaining and ctx.text_provider not in ctx.budget.blocked:
-                info = ctx.call(lambda: ctx.structured(json.dumps(data, ensure_ascii=False), WEB_CONTENT, WebDescription))
+                info = ctx.call(lambda: ctx.structured(json.dumps(data, ensure_ascii=False), TOPIC_PROMPT, WebDescription))
             yield page, label, info
 
 
@@ -173,7 +201,10 @@ def web_items(req, ctx, cutoff, queued_urls):
             return None
         return None if ctx.history and page.url in ctx.history.urls else page.url
 
-    batches, _ = discover(ctx, [f"{req.topic} {suffix}" for suffix in terms],
+    queries = [f"{req.topic} {suffix}" for suffix in terms]
+    if RELEASE_QUERY.search(req.topic):
+        queries = [req.topic, f"{req.topic} release announcement changelog {ctx.now.year}"]
+    batches, _ = discover(ctx, queries,
                           min(20, max(6, req.limit * 2)), days=req.days, need=req.limit * 3, eligible=eligible)
     for batch in batches:
         for page in batch:
@@ -242,7 +273,8 @@ def web_items(req, ctx, cutoff, queued_urls):
             if not info:
                 ctx.candidate(page.url, label, "unavailable", "verification_unavailable")
                 continue
-            if not info.relevant or info.content_type not in ("article", "discussion", "long_video", "short_video"):
+            if (not info.relevant or info.content_type not in ("article", "discussion", "long_video", "short_video")
+                    or not topical(req.topic, info, page.text, label)):
                 ctx.candidate(page.url, label, "excluded", "relevance")
                 continue
             when = parse_date(info.published_at)
