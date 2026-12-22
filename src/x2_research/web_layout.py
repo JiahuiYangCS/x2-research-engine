@@ -67,10 +67,11 @@ def setup():
     .st-key-section label:has(:checked) p {font-weight:600}
     .st-key-section [data-testid="stMarkdownContainer"] p {font-size:15px;line-height:1.5}
     .st-key-section [data-testid="stMarkdownContainer"] span {margin-right:6px;vertical-align:middle}
-    .st-key-register-record-type [role="radiogroup"] {display:flex;flex-wrap:wrap;gap:6px;padding:4px;
-       background:#8275ef0d;border:1px solid #acabc13d;border-radius:14px}
-    .st-key-register-record-type label {flex:1 1 88px;justify-content:center;margin:0;
-       border-radius:10px;padding:8px 4px;cursor:pointer}
+    .st-key-register-record-type [role="radiogroup"] {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+       gap:5px;padding:4px;width:100%;background:#8275ef0d;border:1px solid #acabc13d;border-radius:14px}
+    .st-key-register-record-type [role="radiogroup"] label {display:flex;justify-content:center;
+       align-items:center;min-height:38px;margin:0;width:100%;border-radius:10px;padding:7px 4px;cursor:pointer}
+    .st-key-register-record-type [role="radiogroup"] label>div {justify-content:center;width:auto}
     .st-key-register-record-type label>div>div:first-child:not([data-testid]) {display:none}
     .st-key-register-record-type label:hover {background:#8275ef17}
     .st-key-register-record-type label:has(:checked) {color:white;background:#584bdd}
@@ -88,6 +89,9 @@ def setup():
       [data-testid="stSidebar"] {background:#f7f7fa}
       .x2-hero {color:#20212b}
       .st-key-section [role="radiogroup"] label:has(:checked) {color:#5043cb}
+    }
+    @media(max-width:540px) {
+      .st-key-register-record-type [role="radiogroup"] {grid-template-columns:repeat(2,minmax(0,1fr))}
     }
     @media(max-width:760px) {
       [data-testid="stMainBlockContainer"] {padding:3.75rem 1rem 12rem}

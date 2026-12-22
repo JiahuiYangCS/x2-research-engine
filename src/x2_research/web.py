@@ -1145,7 +1145,7 @@ def research_register(manager, tr, output_dir, archive):
     choice = st.query_params.get("records", "business")
     default_type = tuple(record_types).index(choice) if choice in record_types else 0
     record_type = st.radio(tr("Record type", "记录类别"), tuple(record_types), index=default_type,
-                           horizontal=True, key="register-record-type", format_func=record_types.__getitem__,
+                           horizontal=True, width="stretch", key="register-record-type", format_func=record_types.__getitem__,
                            on_change=save_record_type, label_visibility="collapsed", persist_state="session")
     try:
         number_root = output_dir or manager.settings().output_dir
