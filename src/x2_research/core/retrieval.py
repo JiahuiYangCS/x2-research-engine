@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from time import monotonic
 
 from .clean import domain
 from .http import ProviderError
@@ -18,11 +19,13 @@ def _run_wave(ctx, wave, limit, days, allowed):
     # One request per provider in a wave. Only HTTP accounting and trace
     # callbacks are shared between workers. Merge in schedule order.
     def search(task):
+        start = monotonic()
         try:
-            return ctx.search_services[task.provider].search_web(
+            result = ctx.search_services[task.provider].search_web(
                 task.query, limit, days=days, exclude_domains=task.excluded, include_domains=allowed)
         except ProviderError as exc:
-            return exc.detail
+            result = exc.detail
+        return result, int((monotonic() - start) * 1000)
 
     for task in wave:
         ctx.progress(f"Calling search service: {task.provider} | {task.query}")
@@ -33,8 +36,10 @@ def _run_wave(ctx, wave, limit, days, allowed):
     else:
         with ThreadPoolExecutor(max_workers=len(wave), thread_name_prefix="x2-source") as pool:
             results = list(pool.map(search, wave))
-    for task, pages in zip(wave, results):
+    for task, (pages, elapsed) in zip(wave, results):
         name = task.provider
+        times = ctx.stats.setdefault("source_ms", {})
+        times[name] = times.get(name, 0) + elapsed
         if not isinstance(pages, list):
             ctx.problem(pages.code, pages.message, pages.provider)
             if name != "tavily":
@@ -64,14 +69,24 @@ def discover(ctx, queries, limit, *, need, eligible, focused=False, days=None,
     if not ctx.search_plan_logged:
         ctx.progress("Search plan: " + ", ".join(ctx.search_services))
         ctx.search_plan_logged = True
-    names = [p for p in ("tavily", "exa", "brave", "searxng", "vane")
-             if p in ctx.search_services and p not in ctx.failed_search_services and p not in ctx.budget.blocked]
+    mode = ctx.stats.get("search_mode", "balanced")
+    one_shot = {"openai", "vane"}
+    already = {k[0] for k in ctx.searched} & one_shot
+    # Keep a reader and verification budget even when every index is online.
+    names = [p for p in ("tavily", "exa", "openai", "brave", "searxng", "vane")
+             if p in ctx.search_services and p not in ctx.failed_search_services
+             and p not in ctx.budget.blocked and p not in already]
+    if mode == "economy":
+        focused = True
+        names = [p for p in names if p not in one_shot]
+    elif mode == "expanded" and "openai" in names:
+        focused = False
     queries = [q for q in queries if q.strip()]
     tasks, scheduled = [], set(ctx.searched)
     for index, name in enumerate(names):
         # Rotate query assignment across providers rather than sending
         # the entire Cartesian product. Call the optional synthesizer once.
-        for offset in range(min(1, len(queries)) if name == "vane" else len(queries)):
+        for offset in range(min(1, len(queries)) if name in one_shot else len(queries)):
             pos = (index + offset) % len(queries)
             query = queries[pos]
             omit = () if unfiltered_first and pos == 0 else tuple(excluded)
@@ -81,10 +96,12 @@ def discover(ctx, queries, limit, *, need, eligible, focused=False, days=None,
                 scheduled.add(key)
     batches, sent, keys = [], set(), set()
     allowance = max(len(queries), len(names)) + int(len(names) > 1)
+    if mode == "economy":
+        allowance = min(2, allowance)
     with ctx.budget.reserve(reserve):
         while tasks and allowance and ctx.budget.remaining:
             wave, cost = {}, 0
-            width = 1 if focused and not sent else min(4, allowance)
+            width = 1 if focused and not sent else min(6 if mode == "expanded" else 4, allowance)
             for task in tasks:
                 name = task.provider
                 if name in ctx.failed_search_services or name in ctx.budget.blocked or name in wave:
@@ -117,6 +134,9 @@ def discover(ctx, queries, limit, *, need, eligible, focused=False, days=None,
     distinct = len({page.url for batch in batches for page in batch})
     ctx.stats["search_urls"] = len(ctx.search_sources)
     ctx.stats["duplicate_hits"] = sum(ctx.search_hits.values()) - len(ctx.search_sources)
+    ctx.stats["exclusive_urls"] = dict(Counter(next(iter(names)) for names in ctx.search_sources.values()
+                                               if len(names) == 1))
+    ctx.stats["search_domains"] = len({domain(u) for u in ctx.search_sources})
     ctx.progress(f"Rank fusion | {hits} | {distinct}")
     return batches, sent
 

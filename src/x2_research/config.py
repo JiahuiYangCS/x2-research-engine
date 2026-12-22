@@ -44,6 +44,7 @@ class Settings:
     video_model: str
     video_timeout: int
     deepseek_model: str = "deepseek-flash"
+    search_mode: str = "balanced"
 
     @property
     def text_provider(self):
@@ -78,8 +79,9 @@ class Settings:
         model = get("GEMINI_MODEL", DEFAULT_MODEL)
         visitor = session_keys.current()
         keys = {p: visitor.get(p) or get(k) for p, k in KEY_NAMES.items()}
-        if visitor.get("openai"):
-            keys["openai"] = visitor.get("openai")
+        mode, api_key = session_keys.search_options()
+        if visitor.get("openai") or api_key:
+            keys["openai"] = visitor.get("openai") or api_key
         if os.getenv("X2_PC_SEARCH_PUBLIC"):
             from . import desktop_link
             if desktop_link.configured() and desktop_link.enabled.get():
@@ -87,7 +89,7 @@ class Settings:
                     if not keys.get(provider):
                         keys[provider] = desktop_link.MARKER
         return cls(path, destination.resolve(), keys, model,
-                   get("GEMINI_VIDEO_MODEL", model), timeout, get("DEEPSEEK_MODEL", "deepseek-flash"))
+                   get("GEMINI_VIDEO_MODEL", model), timeout, get("DEEPSEEK_MODEL", "deepseek-flash"), mode)
 
     def redact(self, value):
         if isinstance(value, str):

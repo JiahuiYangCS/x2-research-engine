@@ -14,6 +14,7 @@ import httpx
 from ..schemas import JobError
 
 OPERATIONS = {
+    ("openai", "/v1/responses"): "openai_search",
     ("tavily", "/search"): "tavily_search",
     ("tavily", "/extract"): "tavily_extract",
     ("brave", "/res/v1/web/search"): "brave_search",
@@ -102,6 +103,12 @@ class Budget:
             dollars = data["costDollars"].get("total")
             if type(dollars) in (int, float) and 0 <= dollars < 1_000_000:
                 fields["exa_micro_usd"] = round(dollars * 1_000_000)
+        elif provider == "openai":
+            fields = {"openai_input_tokens": value.get("input_tokens"),
+                      "openai_output_tokens": value.get("output_tokens")}
+            if isinstance(data.get("output"), list):
+                fields["openai_web_calls"] = sum(isinstance(r, dict) and r.get("type") == "web_search_call"
+                                                  for r in data["output"])
         elif provider == "deepseek":
             fields = {"deepseek_input_tokens": value.get("prompt_tokens"),
                       "deepseek_output_tokens": value.get("completion_tokens")}
@@ -140,7 +147,7 @@ class Budget:
                     retry = True
                     code = "timeout" if isinstance(exc, httpx.TimeoutException) else "network_error"
                     problem = ProviderError(provider, code, f"{provider}: {code.replace('_', ' ')}.")
-                retry = retry and attempt < 2 and self.remaining > 0 and (delay is None or delay <= 30)
+                retry = provider != "openai" and retry and attempt < 2 and self.remaining > 0 and (delay is None or delay <= 30)
                 if entry:
                     self.trace.finish(entry, "retry" if retry else "failed", status)
                 if not retry:

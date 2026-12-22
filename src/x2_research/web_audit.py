@@ -524,6 +524,8 @@ def panel(data, question, label="X2 C", *, live=False):
     visitor = session_keys.current()
     override = visitor.get("openai")
     if astra:
+        if bundle.stats.get("provider_attempts", {}).get("openai"):
+            controls.info("本次 X2 检索已调用 GPT 补搜。对比会单独请求 GPT，双方的搜索来源可能重叠。要测独立表现可选均衡模式重新检索。")
         options = ["API 自动联网"]
         if desktop:
             options.append("ChatGPT 账号订阅 · Codex")

@@ -1,4 +1,5 @@
 """Per-visitor API credentials. Never change the process environment for a visitor."""
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -8,6 +9,31 @@ from pydantic import SecretStr
 
 PROVIDERS = ("openai", "tavily", "exa", "deepseek", "gemini", "youtube", "hunter", "brave")
 _active = ContextVar("x2_visitor_credentials", default=None)
+_profile = ContextVar("x2_search_profile", default=None)
+MODES = ("balanced", "economy", "expanded")
+
+
+def search_options():
+    selected = _profile.get()
+    if selected:
+        mode, key = selected
+        return mode, key.get_secret_value()
+    mode = os.getenv("X2_SEARCH_MODE", "balanced")
+    if mode not in MODES:
+        mode = "balanced"
+    key = os.getenv("OPENAI_API_KEY", "").strip() if mode == "expanded" else ""
+    return mode, key
+
+
+@contextmanager
+def profile(mode, key):
+    if mode not in MODES:
+        raise ValueError("Unknown search profile")
+    token = _profile.set((mode, SecretStr(key if mode == "expanded" else "")))
+    try:
+        yield
+    finally:
+        _profile.reset(token)
 
 
 @dataclass(frozen=True, repr=False)
@@ -56,8 +82,9 @@ def activate(keys):
 def bind(action):
     # Snapshot now. An in-flight task keeps its original account after a settings change.
     snapshot = current()
+    mode, key = search_options()
 
     def run(*args, **kwargs):
-        with activate(snapshot):
+        with activate(snapshot), profile(mode, key):
             return action(*args, **kwargs)
     return run

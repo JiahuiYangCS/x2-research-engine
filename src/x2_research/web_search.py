@@ -6,7 +6,7 @@ import streamlit as st
 from pydantic import ValidationError
 
 from . import web_jobs
-from .core.clean import normalize_url
+from .core.clean import domain, normalize_url
 from .engine import run_research
 from .schemas import SearchRequest
 from .web_flow import STOP
@@ -93,7 +93,7 @@ def _compose(settings, tr, live_only, output_dir, context):
                                       placeholder="example.net", key="search-block", **field)
                 vane = st.checkbox(tr("Include Vane", "额外调用 Vane"),
                                    value=bool(settings.keys.get("vane") and saved.get("search-vane")),
-                                   disabled=not settings.keys.get("vane"), key="search-vane", **field)
+                                   disabled=not settings.keys.get("vane") or settings.search_mode == "economy", key="search-vane", **field)
             if not live_only:
                 ready = _ready(settings)
                 mock = st.checkbox(tr("Offline example", "离线示例"),
@@ -122,7 +122,8 @@ def _compose(settings, tr, live_only, output_dir, context):
                       "问题连同前文超过 1500 字，请缩短追问或新建问答。"))
         return
     try:
-        req = SearchRequest(question=question, rounds=rounds, max_calls=calls, use_vane=vane,
+        req = SearchRequest(question=question, rounds=rounds, max_calls=calls,
+                            use_vane=bool(vane and settings.keys.get("vane") and settings.search_mode != "economy"),
                             allowed_domains=hosts(allow), blocked_domains=hosts(block))
     except ValidationError:
         st.warning(tr("Enter plain domain names, e.g. docs.python.org.", "域名只填主机名，例如 docs.python.org。"))
@@ -150,6 +151,13 @@ def _linked_findings(result):
                 if url := normalize_url(source.url):
                     links.append(f'<a href="{escape(url)}" title="{escape(source.title or url)}" '
                                  f'target="_blank" rel="noopener noreferrer">[{n}]</a>')
+        if result.stats.get("distinct_businesses") and item.citations:
+            page = item.citations[0].page
+            if 1 <= page <= len(result.sources):
+                url = normalize_url(result.sources[page-1].url)
+                if url:
+                    body += (f' · <a href="{escape(url)}" target="_blank" rel="noopener noreferrer">'
+                             f'{escape(domain(url))}</a>')
         paragraphs.append(f'<p>{body} {" ".join(links)}</p>')
     return '<div class="x2-answer">' + "".join(paragraphs) + '</div>'
 

@@ -1303,9 +1303,12 @@ def main():
     web_jobs.collect()
     web_jobs.terminal(tr, SECTIONS, STATUSES, lambda message: localized_progress(message, chinese))
     from . import session_keys
-    with session_keys.activate(st.session_state.get("visitor-keys")), desktop_link.access(
-            live_only and bool(st.session_state.get("pc-search-consent"))):
+    from .web_link import search_profile, mode_picker
+    mode, api_key = search_profile(tr, live_only)
+    with session_keys.activate(st.session_state.get("visitor-keys")), session_keys.profile(
+            mode, api_key), desktop_link.access(live_only and bool(st.session_state.get("pc-search-consent"))):
         research_workspace(manager, tr, chinese, live_only, output_dir, archive)
+    mode_picker(tr, mode, api_key, live_only)
     if live_only:
         visitor_choice(tr)
     st.sidebar.divider()

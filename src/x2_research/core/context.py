@@ -39,6 +39,10 @@ class ResearchContext:
         }}
         if not settings.keys.get("tavily"):
             self.search_services.pop("tavily", None)
+        if settings.search_mode == "expanded" and settings.keys.get("openai"):
+            from .openai_search import OpenAIWeb
+            self.search_services["openai"] = OpenAIWeb(self.http, settings.keys["openai"])
+        self.stats["search_mode"] = settings.search_mode
         self.search_sources = defaultdict(set)
         self.search_hits = Counter()
         self.failed_search_services = set()
@@ -131,6 +135,7 @@ class ResearchContext:
                    "Check": "check claims against matching quotes",
                      "QuestionCheck": "check claims against matching quotes",
                    "SalesBatch": "verify separate local operation and sales quotes",
+                   "PageReviews": "check publication dates and topic match in batches",
                    "Relevance": "classify video title and description relevance",
                    "WebDescription": "verify web relevance, publication date and summarize",
                    "VideoDescription": "analyze video visuals and audio"}.get(model.__name__, model.__name__)

@@ -12,6 +12,7 @@ from pydantic import Field, PrivateAttr, StrictInt, field_validator
 from ..config import Settings
 from ..core.clean import domain, normalize_url, unique
 from ..core.passages import passages, terms
+from ..core.market_evidence import anchored, market_spans, requested_markets
 from ..core.retrieval import discover, rank_distinct
 from ..overlap import is_dealer_query, merchant_key
 from ..core.context import ResearchContext
@@ -215,7 +216,7 @@ Use the market's language for the query fields even if the user speaks another l
 For an English-speaking market, specialty and the first location MUST be English.
 """
 BUSINESS_EVIDENCE = """
-Use one finding per distinct business, respecting the requested count across all rounds. Put just the
+Use one finding per distinct business. Put just the
 business name in business, using exactly the spelling in the finding text. Include its name and all
 requested details together. Cite its own pages when asked for its website or first-party
 proof. The page number supplies the link. A directory listing alone proves neither local operations
@@ -223,7 +224,15 @@ nor sales. If requested, quote specific evidence of both, using multiple pages f
 when necessary. Omit incomplete entries. A statement that a company lacks the requested evidence
 belongs only in gaps, even when true. Do not include its ID in supported_ids. For follow-up queries
 target specific promising businesses' own pages. Only report gaps in fields asked for by the user.
-If local sales evidence is requested, require a quote establishing the requested location (e.g. pickup,
+The software renders the website from the cited page. Never include any link, URL, markdown, shipping
+thresholds or unrelated promises in text. For names and websites only, text should be the exact
+business name alone. Use citations to demonstrate it satisfies the product and geographic filters.
+Never invent a requirement for exclusive domestic shipping, self pickup or brand authorization.
+If require_local_sales is false, require specific product evidence AND evidence appropriate to the market:
+a dealer in a country needs local operations, while selling into a market can be shown by explicit
+sales or delivery there. Never infer an office from shipping. Passive currency selection is insufficient.
+Do not require an address when only market availability is asked. Do not add requirements from previous gaps.
+For require_local_sales=true only, require a quote establishing the requested location (e.g. pickup,
 a physical address or local operations) AND a quote showing relevant products for sale. A price in a
 particular currency or a domain name cannot by itself establish location. Do not substitute a product
 manufacturer's own store for a requested third-party dealer. When require_local_sales=true, supply
@@ -235,7 +244,11 @@ into place. It must identify the seller's operations. A shipping destination, a 
 statement with no place, a currency, or a store name is insufficient.
 Pickup, payment, checkout, shipping options, image alt text and the store name alone do not establish product scope.
 Keep place and product as plain text, without URLs. Never translate or expand a place abbreviation.
-Reject a name if either quote is missing or mislabeled. Only return ids whose own quotes cover both.
+For require_local_sales=true, reject a name if either labeled quote is missing.
+For every entry use only its own quotes, grouped on its own domain, and check subject identity.
+On extraction, propose up to 2 spare alternatives in case a candidate fails verification.
+On review, return all valid ids in order, even if more than requested. The caller applies the limit.
+A missing extra candidate is not a gap if the requested number of valid entries is present.
 Do not add incidental business hours, phone support or other unrelated policies to findings or gaps."""
 
 
@@ -565,7 +578,11 @@ def business_result(finding, sources, question, require_pair):
 def merchant_passages(body, cues):
     """Include an address or pickup section even when navigation dominates term overlap."""
     spans = passages(body, cues, 2)
-    markers = r"\b(?:local (?:curbside )?pickup|located in|based in|store address|warehouse address|visit us)\b|地址|所在地|自提"
+    markers = (r"\b(?:local (?:curbside )?pickup|located in|based in|store address|warehouse address|visit us"
+               r"|headquartered|our warehouse|ships? from|[A-Z]{2},? \d{5}(?:-\d{4})?)\b|地址|所在地|自提")
+    # A page usually begins with repeated menus. Prefer original store or contact language.
+    if len(spans) > 1:
+        spans[0] = spans[0][:530]
     if not any(re.search(markers, part, re.I) for part in spans):
         match = re.search(markers, body, re.I)
         if match:
@@ -711,22 +728,35 @@ def workflow(req, ctx, result):
     ctx.budget.maximum = req.max_calls
     if not ctx.settings.keys.get("tavily"):
         ctx.search_services.pop("tavily", None)
-    if not req.use_vane:
+    mode = ctx.settings.search_mode
+    if not req.use_vane or mode == "economy":
         ctx.search_services.pop("vane", None)
     if not {"tavily", "exa"}.intersection(ctx.search_services):
         ctx.problem("missing_reader", "Configure Tavily or Exa for page text.")
         return
     if not ctx.available_text():
         return
+    if req.max_calls < 4:
+        result.stats.update(stop="call_limit", rounds=0, retained=0, pages=0, search_hits={})
+        ctx.problem("request_limit", "At least four requests are needed to search, read and check sources.")
+        result.gaps.append("请求上限不足以完成搜索、正文读取和核验。请将上限设为至少 4 次。")
+        return
     base = {"question": req.question, "date": ctx.now.date().isoformat(), "allowed_domains": req.allowed_domains}
     details, count, maximum = business_details(req.question)
-    plan = ask(ctx, SearchPlan, PLAN + "\n" + BUSINESS_PLAN if details else PLAN, base)
+    markets = requested_markets(req.question) if details else set()
+    fast = req.max_calls == 4 or (not details and not is_dealer_query(req.question) and
+            not explicit_questions(req.question) and len(req.question) < 160 and
+            (mode == "economy" or (mode == "balanced" and len(req.allowed_domains) == 1)))
+    plan = None if fast else ask(ctx, SearchPlan, PLAN + "\n" + BUSINESS_PLAN if details else PLAN, base)
+    if fast:
+        result.stats["direct_query"] = True
     queries = plan.queries if plan else [req.question[:150]]
     # The directory schema stores names only. It cannot represent requested fields per lead.
     directory = bool(plan and plan.intent == "directory" and not details)
     parts = explicit_questions(req.question) if not directory and not details else []
     if details:
         base["per_business"] = True
+        base["target_markets"] = sorted(markets)
         base["require_local_sales"] = bool(re.search(
             r"(?:当地|本地|境内|本土|当地经营).{0,8}(?:销售|经营|出售|门店)|"
             r"\blocal (?:sales|operations|store|retail)\b", req.question, re.I))
@@ -757,9 +787,9 @@ def workflow(req, ctx, result):
             break
         stats["rounds"] = number
         ctx.progress(f"Search round {number} | {len(batch)} queries")
-        focused = not directory and not details and not req.use_vane and (
-            len(req.allowed_domains) == 1 or (number == 1 and len(base["facets"]) <= 2))
-        width = 10 if directory else 5
+        focused = mode == "economy" or (mode != "expanded" and not directory and not details
+            and not req.use_vane and (len(req.allowed_domains) == 1 or (number == 1 and len(base["facets"]) <= 2)))
+        width = 10 if directory else 6 if details else 4 if focused else 5
         # Keep room for at least one read, a review and the independent quote check.
         if ctx.budget.remaining < 4:
             stats["stop"] = "call_limit"
@@ -786,7 +816,8 @@ def workflow(req, ctx, result):
                 ctx.progress(f"Reuse candidates | {len(extra)}")
                 selected.update(extra)
         backlog.extend(batches)
-        if base.get("require_local_sales"):
+        geo = details and (markets or base.get("require_local_sales") or (plan and plan.locations))
+        if geo and not focused:
             selected.update(merchant_pages(ctx, req, selected, batches, seen))
         seen.update(selected)
         start = len(bodies)
@@ -817,7 +848,10 @@ def workflow(req, ctx, result):
             if directory:
                 spans = directory_passages(body, cues, locations)
             elif details:
-                spans = merchant_passages(body, cues)
+                spans = merchant_passages(body, cues + " " + " ".join(plan.locations if plan else []))
+                for snippet in market_spans(body, markets):
+                    if not any(snippet in block for block in spans):
+                        spans.append(snippet)
             else:
                 spans = passages(body, cues, 3)
             excerpts.append(dict(page=len(bodies), url=page.url, title=source.title, passages=spans))
@@ -837,6 +871,16 @@ def workflow(req, ctx, result):
         data = {**base, "pages": pages, "previous_queries": sorted(used),
                 "previous_gaps": result.gaps, "prior_findings": [f.text for f in prior]}
         prompt = DIRECTORY if directory else REVIEW + (BUSINESS_EVIDENCE if details else "")
+        if details:
+            data["pages"] = sorted(pages, key=lambda p: domain(p["url"]))
+            prompt += """
+Group pages by their actual host, including home and contact pages. Keep the printed page numbers.
+When target_markets is present, quote a named country, region, state, or postal address that
+connects each seller to its target market. A product listing by itself is insufficient.
+Include both a market quotation and a specific product quotation for each applicable seller.
+Copy short verbatim contiguous substrings (including original spelling and punctuation).
+If there is a previous gap and newly supplied evidence covers it, remove it.
+Look for local operations and product passages on different page numbers on the same site."""
         if parts:
             data["asked_parts"] = parts
             prompt += """
@@ -856,13 +900,17 @@ Use one short verbatim quote per finding when sufficient, preserving punctuation
         else:
             fresh = list(verified(review, bodies))
             dropped = len(review.findings) - len(fresh)
+            if dropped:
+                stats["quote_rejections"] = stats.get("quote_rejections", 0) + dropped
             # Reuse the same pages once before paying for a new search. All replacements
             # must pass the original exact-quote test and the independent check below.
-            if (parts and len(prior) + len(fresh) < len(parts) and not stats.get("quote_retry")
+            short = (parts and len(prior) + len(fresh) < len(parts)) or (
+                details and not fresh and not prior and mode != "economy")
+            if (short and not stats.get("quote_retry")
                     and dropped and ctx.budget.remaining >= 2):
                 stats["quote_retry"] = 1
                 with ctx.budget.reserve(1):
-                    retry = ask(ctx, Review, prompt + """
+                    retry = ask(ctx, schema, prompt + """
 Some proposed citations could not be located verbatim. Complete only the unanswered parts.
 Copy a short continuous excerpt without translation, ellipsis or formatting changes.""",
                                 {**data, "prior_findings": [f.text for f in [*prior, *fresh]]})
@@ -870,6 +918,14 @@ Copy a short continuous excerpt without translation, ellipsis or formatting chan
                     replacements = list(verified(retry, bodies))
                     dropped += len(retry.findings) - len(replacements)
                     fresh.extend(replacements)
+            if details:
+                fresh = [f for f in fresh if len({domain(result.sources[c.page-1].url) for c in f.citations}) == 1]
+            if markets:
+                before = len(fresh)
+                fresh = [f for f in fresh if any(anchored(c.quote, markets) for c in f.citations)]
+                if before > len(fresh):
+                    stats["missing_market"] = stats.get("missing_market", 0) + before - len(fresh)
+                    dropped += before - len(fresh)
             if base.get("require_local_sales"):
                 fresh = [f for f in fresh if paired_evidence(f, result.sources)]
                 dropped = len(review.findings) - len(fresh)
@@ -891,11 +947,17 @@ Copy a short continuous excerpt without translation, ellipsis or formatting chan
         ids = [i for i in unique(check.supported_ids) if 1 <= i <= len(findings)] if check else []
         accepted = [findings[i-1] for i in ids]
         if details:
+            stats["checked_businesses"] = stats.get("checked_businesses", 0) + len(findings)
+            stats["unsupported_businesses"] = stats.get("unsupported_businesses", 0) + len(findings) - len(ids)
             accepted = distinct_businesses(accepted)
         result.items = accepted[:count]
         result.gaps = unique(check.gaps if check else review.gaps)
         if parts:
             record_coverage(result, parts, check, ids)
+        if stats.get("missing_market") and (not accepted or (count and len(accepted) < count)):
+            result.gaps.append("部分商家的原文没有提供对应市场的地点或销售范围证据，暂未收录。"
+                               if re.search("[一-鿿]", req.question) else
+                               "Some sellers lacked a quoted connection to the requested market.")
         if count and not maximum and len(accepted) < count:
             result.gaps.append(f"要求 {count} 家，目前仅找到 {len(accepted)} 家有逐家引文的商家。"
                                if re.search("[一-鿿]", req.question) else

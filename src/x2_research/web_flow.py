@@ -20,7 +20,7 @@ STAGES = {
     "focus": ("retrieval.py", "Focused", "定向检索", "Start with a narrow search. Widen it if too few candidates qualify.", "问题明确或限定单一站点时先走一条检索路径，候选不足再扩搜。"),
     "wide": ("retrieval.py", "Multi-source", "多路检索", "Assign complementary queries to available sources within budget.", "在预算内给可用来源分配不同角度的检索词，支持并行。"),
     "search": ("search.py", "Web search", "网页搜索", "Find pages using Tavily, Brave or SearXNG.", "通过 Tavily、Brave 或 SearXNG 检索候选网址。"),
-    "semantic": ("search.py", "Exa / Vane", "补充来源", "Use Exa or Vane to look for complementary results.", "通过 Exa 或 Vane 查找补充来源，与左路可以同时进行。"),
+    "semantic": ("search.py", "More sources", "补充来源", "Search concurrently with Exa, GPT or Vane.", "通过 Exa、GPT 或 Vane 补充来源，与左路并行。GPT 返回的链接也需回读原文。"),
     "rank": ("retrieval.py", "Fuse & rank", "融合去重", "Combine ranks, filter URLs and prioritize diverse sources.", "按各来源的名次合并结果，剔除重复网址，优先保留不同来源。"),
     "backup": ("context.py", "Retry unread", "换源补读", "Pass only unread pages to the next reader.", "仅把还没读到正文的网址交给备用服务。"),
     "follow": ("general.py", "Follow links", "站内追读", "Look for a regional directory or local business evidence on the same site.", "追读同站的地区目录或联系、提货和配送页面。"),
@@ -166,14 +166,14 @@ def _node(kind, entry, current, routed):
                 "Directory": "directory" if kind == "search" else "extract", "BusinessReview": "extract",
                 "Check": "check", "QuestionCheck": "check",
                 "WorkedExample": "extract", "AnswerSelection": "output",
-                "Relevance": "content", "WebDescription": "content", "VideoDescription": "analyze",
+                "Relevance": "content", "WebDescription": "content", "PageReviews": "content", "VideoDescription": "analyze",
                 "IdentityBatch": "business", "SalesBatch": "business"}.get(purpose, current)
     if entry.provider:
         if action.startswith("hunter_"):
             return "email"
         if action.startswith("youtube_"):
             return "video"
-        if routed and action in ("exa_search", "vane_search", "vane_models"):
+        if routed and action in ("exa_search", "vane_search", "vane_models", "openai_search"):
             return "semantic"
         if action.endswith("_search"):
             return "search"

@@ -45,6 +45,44 @@ def desktop_page():
     poll()
 
 
+def search_profile(tr, live_only):
+    from .web_audit import _default_api_key, local_subscription
+    mode = st.session_state.get("retrieval-mode") or "balanced"
+    if mode not in session_keys.MODES:
+        mode = "balanced"
+    visitor = st.session_state.get("visitor-keys") or session_keys.current()
+    api_key = visitor.get("openai")
+    if mode == "expanded" and not api_key:
+        if live_only and os.getenv("X2_STREAMLIT_GPT_COMPARE") == "1":
+            api_key = _default_api_key(False)
+        elif local_subscription():
+            api_key = _default_api_key(True)
+    return mode, api_key
+
+
+def mode_picker(tr, mode, api_key, live_only):
+    labels = {"economy": tr("Save", "经济"), "balanced": tr("Auto", "均衡"), "expanded": tr("Max", "增强")}
+    with st.sidebar:
+        st.segmented_control(tr("Web search", "网页搜索方式"), list(labels), format_func=labels.get,
+                             default="balanced", key="retrieval-mode", width="stretch", required=True)
+        if mode == "expanded":
+            visitor = st.session_state.get("visitor-keys")
+            own = visitor and "openai" in visitor.names
+            if api_key:
+                billing = tr("your API", "个人 API") if own or not live_only else tr("site API", "站点 API")
+                st.caption(tr(f"Parallel sources · Up to one GPT 6.3 web search request per task ({billing}). Vane if enabled.",
+                              f"多源并行 · 每个任务最多发起一次 GPT 6.3 联网补搜请求，消耗{billing}额度。可叠加 Vane。"))
+            else:
+                st.caption(tr("Parallel sources. Configure OpenAI to add GPT search.",
+                              "多源并行。未启用 OpenAI，可在配置页填写个人密钥。"))
+        elif mode == "economy":
+            st.caption(tr("Try a single index first. Expand only when needed.",
+                          "优先查一个索引，候选不足时补搜。"))
+        else:
+            st.caption(tr("Automatic routing. Choose Max to add GPT web search.",
+                          "按问题自动分流。选「增强」可加入 GPT 联网补搜。"))
+
+
 def visitor_choice(tr):
     if not pc.configured():
         return False
@@ -130,7 +168,7 @@ def cloud_services(settings, tr):
         ("gemini", "Video analysis", "视频理解"),
         ("youtube", "Video search", "视频检索"),
         ("hunter", "Business email checks", "商务邮箱核查"),
-        ("openai", "GPT comparison", "GPT 同题对比"),
+        ("openai", "Expanded search & comparison", "增强检索与同题对比"),
         ("searxng", "Multi-engine search", "聚合搜索"),
         ("vane", "Search with citations", "AI 补充引用"),
         ("brave", "Additional web index", "补充网页索引"),

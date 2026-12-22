@@ -7,9 +7,10 @@ from .results import artifact, read_items
 from .schemas import ResearchTraceEntry
 
 PROVIDER_LABELS = {"tavily": "Tavily", "gemini": "Google Gemini", "deepseek": "DeepSeek", "youtube": "YouTube Data API", "hunter": "Hunter",
-                   "exa": "Exa", "searxng": "SearXNG", "vane": "Vane", "brave": "Brave"}
+                   "exa": "Exa", "searxng": "SearXNG", "vane": "Vane", "brave": "Brave", "openai": "OpenAI API"}
 OPERATIONS = {
     "request": ("API request", "API 请求"),
+    "openai_search": ("GPT 6.3 web sources · POST /responses", "GPT 6.3 联网补搜 · POST /responses"),
     "tavily_search": ("Search websites · POST /search", "搜索网站 · POST /search"),
     "tavily_extract": ("Read webpage text · POST /extract", "提取网页正文 · POST /extract"),
     "exa_contents": ("Read pages · POST /contents", "读取正文 · POST /contents"),
@@ -58,8 +59,24 @@ def show_usage(stats, tr):
             sites = stats["cited_domains"]
             parts.append(tr(f"{sites} sites cited", f"引用 {sites} 个网站"))
         st.caption(" · ".join(parts))
+    mode = stats.get("search_mode")
+    if mode:
+        names = {"economy": tr("Save", "经济"), "balanced": tr("Auto", "均衡"), "expanded": tr("Max", "增强")}
+        st.caption(tr("Search mode · ", "搜索方式 · ") + names.get(mode, mode))
+    if stats.get("source_ms"):
+        hits, extra = stats.get("search_hits", {}), stats.get("exclusive_urls", {})
+        st.dataframe([{tr("Index", "检索渠道"): PROVIDER_LABELS.get(key, key),
+                       tr("Hits", "返回链接"): hits.get(key, 0),
+                       tr("Unique to index", "独有网址"): extra.get(key, 0),
+                       tr("Time (s)", "累计用时（秒）"): round(ms/1000, 2)}
+                      for key, ms in stats["source_ms"].items()], hide_index=True, width="stretch")
+        st.caption(tr("An exclusive URL appeared on only one index. Parallel times overlap.",
+                      "独有网址只被一个渠道找到。各渠道并行运行，耗时不能直接相加。"))
     usage = stats.get("reported_usage", {})
     labels = {"tavily_credits": "Tavily credits", "exa_micro_usd": "Exa USD",
+              "openai_web_calls": tr("GPT search events", "GPT 搜索事件"),
+              "openai_input_tokens": tr("OpenAI input tokens", "OpenAI 输入 token"),
+              "openai_output_tokens": tr("OpenAI output tokens", "OpenAI 输出 token"),
               "deepseek_input_tokens": tr("DeepSeek input tokens", "DeepSeek 输入 token"),
               "deepseek_output_tokens": tr("DeepSeek output tokens", "DeepSeek 输出 token")}
     items = []

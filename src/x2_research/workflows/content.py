@@ -27,6 +27,39 @@ class WebDescription(BaseModel):
     key_points: list[str] = Field(default_factory=list)
 
 
+class PageReview(WebDescription):
+    page: int = Field(ge=1, le=4, strict=True)
+
+
+class PageReviews(BaseModel):
+    pages: list[PageReview] = Field(max_length=4)
+
+
+def review_documents(ctx, documents):
+    """Batch small sets. A missing or ambiguous ID cannot inherit another page's result."""
+    for offset in range(0, len(documents), 4):
+        group = documents[offset:offset + 4]
+        results = {}
+        if len(group) >= 3:
+            batch = [dict(page=i, **data) for i, (_, _, data) in enumerate(group, 1)]
+            prompt = WEB_CONTENT + """
+Review each document separately. Use its page number unchanged. Return exactly one row per page.
+Use only the text belonging to this page, including for dates and quotes. Never transfer facts.
+Return relevant=false without a summary when the source cannot establish relevance and date.
+For suitable sources give a concise summary and the concrete key points."""
+            payload = json.dumps(batch, ensure_ascii=False)
+            ctx.stats["page_batches"] = ctx.stats.get("page_batches", 0) + 1
+            review = ctx.call(lambda: ctx.structured(payload, prompt, PageReviews))
+            if review:
+                for row in review.pages:
+                    results[row.page] = row if row.page not in results else None
+        for num, (page, label, data) in enumerate(group, 1):
+            info = results.get(num)
+            if info is None and ctx.budget.remaining and ctx.text_provider not in ctx.budget.blocked:
+                info = ctx.call(lambda: ctx.structured(json.dumps(data, ensure_ascii=False), WEB_CONTENT, WebDescription))
+            yield page, label, info
+
+
 class VideoDescription(BaseModel):
     media_observed: bool
     topic: str | None = None
@@ -153,22 +186,35 @@ def web_items(req, ctx, cutoff, queued_urls):
                 else:
                     ctx.candidate(page.url, page.title or domain(page.url), "excluded", "history")
     results = []
-    review_limit = req.limit * 3
+    mode = ctx.stats.get("search_mode", "balanced")
+    review_limit = req.limit * (2 if mode == "economy" else 3)
     eligible_batches = [[page for page in batch if page.url in sources] for batch in batches]
     ranked_urls = [page.url for page in rank_distinct(eligible_batches)]
+    # One bounded backfill for a poor first pass, staying inside the original list.
+    extra = min(4, req.limit * 2) if mode != "economy" else 0
     candidates = ranked_urls[:review_limit]
     for rank, url in enumerate(ranked_urls[review_limit:], start=review_limit + 1):
         ctx.candidate(url, sources[url].title or domain(url), "pending", "candidate_limit",
                       rank=rank, review_limit=review_limit)
     ctx.progress(f"Web pages selected for retrieval: {len(candidates)}")
     checked, seen_bodies = 0, set()
-    for start in range(0, len(candidates), 15):
-        batch = candidates[start:start + 15]
+    chunks = [candidates[i:i + 15] for i in range(0, len(candidates), 15)]
+    if extra and len(ranked_urls) > review_limit:
+        chunks.append(ranked_urls[review_limit:review_limit + extra])
+    start = 0
+    for batch in chunks:
+        if start >= len(candidates):
+            if len(results) >= req.limit or ctx.budget.remaining < 2:
+                break
+            candidates.extend(batch)
+            ctx.stats["web_backfill"] = len(batch)
         ctx.progress(f"Retrieving web pages: {start + 1}-{start + len(batch)}/{len(candidates)}")
+        start += len(batch)
         extracted = [page for _, page in ctx.read_urls(batch)]
         available = {page.url for page in extracted if not page.failed and page.text}
         for url in set(batch) - available:
             ctx.candidate(url, sources[url].title or domain(url), "unavailable", "page_unavailable")
+        documents = []
         for page in extracted:
             if page.failed or page.url not in sources or not page.text:
                 continue
@@ -183,15 +229,16 @@ def web_items(req, ctx, cutoff, queued_urls):
             ctx.candidate(page.url, label, "checking", "relevance")
             ctx.progress(f"Verifying webpage relevance and date: {checked} | {page.url}")
             cues = f"{req.topic} {req.notes} published posted {cutoff.year} {ctx.now.year} 发布 日期"
-            spans = passages(page.text, cues, 6)
+            spans = passages(page.text, cues, 3 if mode != "expanded" else 4)
             # A late date line can be the only usable timestamp on an article.
             if not any(str(y) in span for y in (cutoff.year, ctx.now.year) for span in spans):
                 match = re.search(f"{cutoff.year}|{ctx.now.year}", page.text)
                 if match:
                     spans.append(page.text[max(0, match.start()-200):match.end()+200])
-            data = json.dumps({"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
-                               "body": "\n[…]\n".join(spans), "url": page.url}, ensure_ascii=False)
-            info = ctx.call(lambda: ctx.structured(data, WEB_CONTENT, WebDescription))
+            data = {"topic": req.topic, "notes": req.notes, "title": sources[page.url].title,
+                    "body": "\n[…]\n".join(spans), "url": page.url}
+            documents.append((page, label, data))
+        for page, label, info in review_documents(ctx, documents):
             if not info:
                 ctx.candidate(page.url, label, "unavailable", "verification_unavailable")
                 continue
