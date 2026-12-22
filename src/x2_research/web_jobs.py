@@ -7,7 +7,7 @@ from time import monotonic
 import streamlit as st
 from pydantic import ValidationError
 
-from . import desktop_link
+from . import desktop_link, session_keys
 from .dealer_archive import ArchiveError
 from .schemas import ResearchTraceEntry
 from .web_flow import FlowLog, flow_markup, flow_style
@@ -129,7 +129,7 @@ def submit(kind, data, settings, execute, *, mock, output_dir, archive=None):
     if mock:
         job.run(*args)
     else:
-        Thread(target=desktop_link.scoped(job.run), args=args, name=f"x2-{kind}", daemon=True).start()
+        Thread(target=session_keys.bind(desktop_link.scoped(job.run)), args=args, name=f"x2-{kind}", daemon=True).start()
         # Avoid a second render for very short jobs.
         job.done.wait(0.1)
     if not job.done.is_set():
@@ -155,7 +155,7 @@ def submit_audit(work, *, comparing):
             job.finished = monotonic()
             job.done.set()
 
-    Thread(target=desktop_link.scoped(worker), name="x2-audit", daemon=True).start()
+    Thread(target=session_keys.bind(desktop_link.scoped(worker)), name="x2-audit", daemon=True).start()
     if job.done.wait(0.1):
         collect()
     st.rerun()

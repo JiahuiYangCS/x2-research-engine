@@ -4,6 +4,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from . import session_keys
+
 KEY_NAMES = {
     "tavily": "TAVILY_API_KEY",
     "gemini": "GEMINI_API_KEY",
@@ -74,7 +76,10 @@ class Settings:
         if not 30 <= timeout <= 600:
             raise ValueError("X2_VIDEO_TIMEOUT must be between 30 and 600.")
         model = get("GEMINI_MODEL", DEFAULT_MODEL)
-        keys = {p: get(k) for p, k in KEY_NAMES.items()}
+        visitor = session_keys.current()
+        keys = {p: visitor.get(p) or get(k) for p, k in KEY_NAMES.items()}
+        if visitor.get("openai"):
+            keys["openai"] = visitor.get("openai")
         if os.getenv("X2_PC_SEARCH_PUBLIC"):
             from . import desktop_link
             if desktop_link.configured() and desktop_link.enabled.get():

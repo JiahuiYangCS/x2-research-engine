@@ -10,7 +10,7 @@ from .audit import (ASTRA, Review, align, baseline, differences,
 from .config import Settings
 from .overlap import dealer_overlap, is_dealer_query, overlap_lines
 from .schemas import utcnow
-from . import subscription, quality_history, scorecard, web_jobs
+from . import subscription, quality_history, scorecard, web_jobs, session_keys
 
 
 def local_subscription():
@@ -521,6 +521,8 @@ def panel(data, question, label="X2 C", *, live=False):
     via_api = mode.startswith("OpenAI")
     via_subscription = False
     desktop = local_subscription() if astra or via_api else False
+    visitor = session_keys.current()
+    override = visitor.get("openai")
     if astra:
         options = ["API 自动联网"]
         if desktop:
@@ -528,7 +530,7 @@ def panel(data, question, label="X2 C", *, live=False):
         if not live:
             options.append("粘贴 ChatGPT 6.3 网页回答")
         default = int(len(options) > 1 and options[1].startswith("ChatGPT 账号") and
-                      subscription.login_status() == "chatgpt" and not _default_api_key(desktop))
+                      subscription.login_status() == "chatgpt" and not (override or _default_api_key(desktop)))
         method = controls.radio("获取 GPT 6.3 回答", options, index=default, horizontal=True,
                           key=scope+"source", persist_state="session") if len(options)>1 else options[0]
         via_api = method.startswith("API")
@@ -558,15 +560,18 @@ def panel(data, question, label="X2 C", *, live=False):
             desktop or (not address and not st.context.headers and not live))
         # Only the fixed-model comparison of an Engine C result may use the
         # public deployment's budget. Imports and free-form models stay BYO.
-        if cloud and live and astra and configured and os.getenv("X2_STREAMLIT_GPT_COMPARE") == "1":
+        if override:
+            use_server = False
+            controls.caption("OpenAI 正在使用「API 密钥配置」中本次会话的个人密钥。")
+        elif cloud and live and astra and configured and os.getenv("X2_STREAMLIT_GPT_COMPARE") == "1":
             source = controls.radio("GPT 联网额度", ["站点 API 额度", "使用自己的 API Key"],
                                     horizontal=True, key=scope+"billing", persist_state="session")
             use_server = source == "站点 API 额度"
-        personal_key = None if use_server else controls.text_input(
+        personal_key = None if use_server else override or controls.text_input(
             "OpenAI API Key（仅本次会话）", type="password", key=scope+"token").strip()
         if personal_key == "":
             controls.info("请填写密钥或切换到其他可用通道。")
-        cache_key = fingerprint(scope, requested, mode, use_server)
+        cache_key = fingerprint(scope, requested, mode, use_server, visitor.revision)
         budget = "站点 API 额度" if cloud and use_server else "你的 API 额度"
         controls.caption(f"将原问题发送给 {requested}，消耗{budget}和 X2 核验额度。")
         if controls.button("开始对比 X2 和 GPT 6.3" if astra else "运行同题联网对照", type="primary",

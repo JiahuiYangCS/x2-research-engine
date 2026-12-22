@@ -728,6 +728,8 @@ def research_form(kind, tr, chinese, *, modes, live_default, default_platform="y
 
 
 def configuration(manager, tr):
+    from .web_link import personal_settings
+    from .session_keys import current
     status = manager.status()
     st.code(status["config_file"], language=None)
     st.caption(tr("This .env file is shared with the TUI. The .env.example file is a template. Exa requires an API key. "
@@ -736,16 +738,17 @@ def configuration(manager, tr):
     rows = [
         {tr("Service", "服务"): PROVIDERS[name],
          tr("Configuration", "配置状态"): tr("Configured", "已配置") if state["configured"] else tr("Missing", "未配置"),
-         tr("Source", "来源"): {"environment": tr("Environment", "系统环境变量"),
+         tr("Source", "来源"): tr("Your key", "本次会话") if name in current().names else {"environment": tr("Environment", "系统环境变量"),
                                  "local": tr("Local file", "本地文件"), None: "—"}[state["source"]]}
         for name, state in status["services"].items()
     ]
     if st.get_option("server.address") in LOCAL_ADDRESSES:
         from .web_audit import _default_api_key, local_subscription
-        configured = bool(_default_api_key(local_subscription()))
+        configured = bool(current().get("openai") or _default_api_key(local_subscription()))
         rows.append({tr("Service", "服务"): "OpenAI API",
                      tr("Configuration", "配置状态"): tr("Configured", "已配置") if configured else tr("Missing", "未配置"),
-                     tr("Source", "来源"): tr("User environment", "用户环境变量") if configured else "—"})
+                     tr("Source", "来源"): tr("Your key", "本次会话") if current().get("openai") else
+                     tr("User environment", "用户环境变量") if configured else "—"})
     st.dataframe(rows, hide_index=True, height="content")
     st.caption(tr(f"Active text model · {status['models']['text_provider']}/{status['models']['text']}",
                   f"当前文本模型 · {status['models']['text_provider']}/{status['models']['text']}"))
@@ -755,6 +758,9 @@ def configuration(manager, tr):
         st.info(tr("Use the local CLI or TUI to manage keys on this deployment.",
                    "此部署的密钥请通过本机命令行或终端菜单管理。"))
         return
+    personal_settings(tr)
+    st.divider()
+    st.subheader(tr("Local defaults", "本机长期配置"))
     try:
         with st.form("save-keys", clear_on_submit=True):
             st.caption(tr("Enter only the keys or service URLs you want to set or replace.", "只填要新增或替换的密钥或服务地址。"))
@@ -1189,8 +1195,10 @@ def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
         from .web_search import panel
         panel(manager, tr, live_only or local, st.session_state.get("private-record-root") or output_dir)
     elif live_only and section in ("config", "check"):
-        from .web_link import cloud_services
+        from .web_link import cloud_services, personal_settings
         cloud_services(manager.settings(), tr)
+        if section == "config":
+            personal_settings(tr)
     elif section == "config":
         configuration(manager, tr)
     elif section == "check":
@@ -1284,7 +1292,9 @@ def main():
     st.session_state["private-record-root"] = private
     web_jobs.collect()
     web_jobs.terminal(tr, SECTIONS, STATUSES, lambda message: localized_progress(message, chinese))
-    with desktop_link.access(live_only and bool(st.session_state.get("pc-search-consent"))):
+    from . import session_keys
+    with session_keys.activate(st.session_state.get("visitor-keys")), desktop_link.access(
+            live_only and bool(st.session_state.get("pc-search-consent"))):
         research_workspace(manager, tr, chinese, live_only, output_dir, archive)
     if live_only:
         visitor_choice(tr)

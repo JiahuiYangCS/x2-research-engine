@@ -6,7 +6,7 @@ from html import escape
 
 import streamlit as st
 
-from . import desktop_link as pc
+from . import desktop_link as pc, session_keys
 from .web_trace import PROVIDER_LABELS
 
 
@@ -62,6 +62,63 @@ def visitor_choice(tr):
                                  "开启后，检索词会发送至站长电脑上的 SearXNG 和 Vane。仅检索公开信息。")) and bool(live)
 
 
+def label(provider):
+    return PROVIDER_LABELS.get(provider, "OpenAI API")
+
+
+def _update_personal(action, expected=None):
+    state = st.session_state
+    keys = state.get("visitor-keys", session_keys.Credentials())
+    name = state.get("key-provider")
+    try:
+        if expected and name != expected:
+            raise ValueError("Provider changed")
+        if action == "clear":
+            keys = session_keys.Credentials()
+        elif action == "restore":
+            keys = keys.edited(name)
+        else:
+            keys = keys.edited(name, state.get("personal-input", ""))
+    except ValueError:
+        state["key-notice"] = "invalid"
+        return
+    state["visitor-keys"] = keys
+    state["key-notice"] = action
+
+
+def personal_settings(tr):
+    active = session_keys.current()
+    st.subheader(tr("Use your own API key", "使用自己的 API Key"))
+    st.caption(tr("Optional. Applies to new tasks in this session only. Other services keep their defaults.",
+                  "可选。只影响本次会话新发起的任务。其余服务使用默认配置，不会改动站点密钥。"))
+    if active.names:
+        st.info(tr("Your keys in use · ", "当前使用个人密钥 · ") + "、".join(map(label, active.names)))
+    notice = st.session_state.pop("key-notice", "")
+    if notice == "invalid":
+        st.error(tr("Enter a key without spaces or a URL. No changes made.",
+                    "请输入完整密钥，不能包含空格或网址。原配置已保留。"))
+    elif notice == "apply":
+        st.success(tr("Saved for this session. Access is checked when used.",
+                      "已应用到本次会话。实际权限将在调用该服务时检查。"))
+    elif notice:
+        st.success(tr("Default configuration restored.", "已恢复默认配置。"))
+    def discard_draft():
+        st.session_state.pop("personal-input", None)
+    name = st.selectbox(tr("Service", "要更改的服务"), session_keys.PROVIDERS,
+                        format_func=label, key="key-provider", on_change=discard_draft)
+    with st.form("session-key-form", clear_on_submit=True):
+        st.text_input(label(name) + tr(" · New key", " · 个人密钥"), type="password", key="personal-input",
+                      placeholder=tr("Paste your key", "粘贴所选服务的密钥"))
+        st.form_submit_button(tr("Apply to session", "本次会话使用"), type="primary",
+                              on_click=_update_personal, args=("apply", name))
+    if active.names:
+        with st.container(horizontal=True):
+            st.button(tr("Restore this service", "此服务恢复默认"), disabled=name not in active.names,
+                      key="restore-one", on_click=_update_personal, args=("restore",))
+            st.button(tr("Use defaults for all", "全部恢复默认"), key="restore-all",
+                      on_click=_update_personal, args=("clear",))
+
+
 def cloud_services(settings, tr):
     paired = pc.configured()
     ready = pc.link.online() if paired else set()
@@ -81,7 +138,9 @@ def cloud_services(settings, tr):
     rows = []
     for key, en, zh in providers:
         configured = gpt if key == "openai" else bool(settings.keys.get(key) and settings.keys[key] != pc.MARKER)
-        if configured:
+        if key in session_keys.current().names:
+            status = tr("Your key", "本次会话 · 个人密钥")
+        elif configured:
             status = tr("Configured", "已配置")
         elif key in ("searxng", "vane") and paired:
             status = tr("PC online", "电脑在线 · 可选") if key in ready else tr("Waiting for PC", "已配对 · 等待电脑")
@@ -92,7 +151,7 @@ def cloud_services(settings, tr):
         rows.append({tr("Service", "服务"): PROVIDER_LABELS.get(key, "OpenAI API"),
                      tr("Configuration", "配置状态"): status, tr("Purpose", "用途"): tr(en, zh)})
     st.info(tr("The site manages search credentials. You can start a search directly.",
-               "搜索服务由站点统一管理，可以直接检索。"))
+               "搜索服务由站点统一管理，可以直接检索。下方可按服务换用个人密钥。"))
     st.dataframe(rows, hide_index=True, width="stretch", height="content")
     st.caption(tr("Configured means a credential exists. Actual availability depends on quota and permissions.",
                   "已配置表示站点已保存密钥。实际调用还取决于权限与可用额度。"))
