@@ -551,8 +551,15 @@ def display_result(directory, manifest, stats, tr, *, details=None):
             st.caption(tr(f"Text model used for this task · {model}", f"本轮实际使用的文本模型 · {model}"))
         show_search_contributions(stats, tr)
     empty_dealer_job = manifest.task_type == "business" and not manifest.is_mock and manifest.result_count == 0
-    if not empty_dealer_job and stats.get("discovery_outcome") == "no_new_results" and manifest.status == "success":
-        st.info(tr("Search completed. This batch had no new matches.", "检索完成。这一轮没有新的匹配结果。"))
+    if not empty_dealer_job and not manifest.result_count and manifest.status == "success":
+        reasons = stats.get("candidate_reasons", {})
+        excluded, pending = reasons.get("relevance", 0), reasons.get("candidate_limit", 0)
+        dated = reasons.get("date_or_type", 0)
+        st.info(tr("No new matches. Try a longer date range or a broader topic.",
+                   "本轮没有新的匹配内容。可延长回溯天数或放宽主题。"))
+        if excluded or pending or dated:
+            st.caption(tr(f"Topic not confirmed {excluded} · Date or type excluded {dated} · Not reviewed {pending}",
+                          f"主题未确认 {excluded} 条 · 日期或类型不符 {dated} 条 · 超出本次核验数量 {pending} 条"))
     if reused := stats.get("reused_queued_content"):
         st.caption(tr(f"Included {reused} results from the verified queue.",
                       f"本轮从已核验队列收录了 {reused} 条。"))
@@ -702,8 +709,8 @@ def research_form(kind, tr, chinese, *, modes, live_default, default_platform="y
                 else:
                     params["analyze_top"] = st.number_input(
                         tr("Videos to analyze in detail", "最多详细分析几个视频"), 0, 25, 10, **field("analyze"),
-                        help=tr("Full video analysis takes extra time and uses Gemini quota. Set 0 to skip it.",
-                                "分析原视频会多花时间并使用 Gemini 额度。设为 0 可跳过视频分析。"))
+                        help=tr("Prioritize YouTube videos up to 20 minutes. Uses Gemini quota. Set 0 to skip.",
+                                "优先分析不超过 20 分钟的 YouTube 视频，消耗 Gemini 额度。设为 0 可跳过。"))
                 params["notes"] = st.text_area(tr("Notes", "补充要求"), max_chars=1000, **field("notes"))
             submitted = st.button(tr("Run Research", "开始检索"), type="primary", icon=":material/arrow_upward:",
                                   icon_position="right", key=f"{kind}-submit", disabled=web_jobs.pending(kind))
@@ -1100,7 +1107,10 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
         count = len(job.result.items)
         elapsed = job.finished - job.started
         summary = tr(f"{count} results · {elapsed:.1f}s", f"收录 {count} 条 · 用时 {elapsed:.1f} 秒")
-        conversation(query, tr(*STATUSES[job.result.status]) + " · " + summary)
+        status = tr(*STATUSES[job.result.status])
+        if not count and job.result.status == "success":
+            status = tr("No new matches", "未找到新匹配")
+        conversation(query, status + " · " + summary)
 
     with st.container():
         result = st.session_state.get(storage_key)

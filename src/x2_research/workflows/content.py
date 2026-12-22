@@ -222,11 +222,15 @@ def web_items(req, ctx, cutoff, queued_urls):
     return sorted({row.url: row for row in results}.values(), key=lambda row: row.published_at, reverse=True)
 
 
+def watchable(item):
+    return item.platform == "youtube" and 0 < (item.duration_seconds or 0) <= 1200
+
+
 def analyze(item, ctx):
     metadata = {"title": item.title, "description": item.description, "topic": item.topic,
                 "duration_seconds": item.duration_seconds}
     # Limit media length independently of the number of analysis calls.
-    can_watch = item.platform == "youtube" and 0 < (item.duration_seconds or 0) <= 1200
+    can_watch = watchable(item)
     observed = None
     if can_watch and ctx.available("gemini"):
         observed = ctx.call(lambda: ctx.structured(
@@ -313,6 +317,9 @@ def workflow(req, ctx):
     ctx.stats["reused_queued_content"] = len(carried)
     ctx.stats["queued_content"] = len(queued) - len(carried) + len(ctx.content_queue)
     candidates = [row for row in ctx.items if row.content_type not in ("article", "discussion")]
+    # Prioritize usable media for the limited analysis slots without changing results order.
+    candidates.sort(key=lambda row: not watchable(row))
+    ctx.stats["media_eligible"] = sum(watchable(row) for row in candidates)
     for index, row in enumerate(candidates[:req.analyze_top], 1):
         ctx.progress(f"Analyzing video {index}/{min(req.analyze_top, len(candidates))}")
         ctx.briefs.append(analyze(row, ctx))
