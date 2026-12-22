@@ -43,6 +43,31 @@ class Unit(BaseModel):
     excerpts: list[str] = []
 
 
+def citation_url(value):
+    url = normalize_url(value)
+    if not url:
+        return None
+    parts = urlsplit(url)
+    # A Sphinx search highlight changes presentation, not the document or version.
+    if (parts.path.endswith(".html") and parts.hostname.startswith("docs.") and
+            re.fullmatch(r"highlight=[a-zA-Z0-9_.+%-]{1,120}", parts.query)):
+        return parts._replace(query="").geturl()
+    return url
+
+
+def visible_claims(line):
+    """Remove source labels, preserving meaningful inline link text and surrounding claims."""
+    label = r"\[([^\]\n]{1,250})\]\(\s*https?://[^\s)]+\s*\)"
+    # The web tool can render the reference as a separate parenthetical after punctuation.
+    line = re.sub(r"[（(]\s*" + label + r"\s*[）)]", "", line)
+    def keep_text(match):
+        text = match[1].strip()
+        if re.fullmatch(r"(?:www\.)?(?:[\w-]+\.)+[a-z]{2,}|\d+|source|来源|原文", text, re.I):
+            return ""
+        return text
+    return re.sub(label, keep_text, line)
+
+
 def split_text(value):
     rows = []
     for line in value.splitlines():
@@ -50,8 +75,8 @@ def split_text(value):
         # after inline links, even when there is no whitespace before the next fact.
         line = re.sub(r"^\s*\d{1,3}[.)、]\s+", "", line)
         link = r'https?://[^\s)\]，。！？；）]+'
-        urls = unique(normalize_url(u.rstrip(".,;。")) for u in re.findall(link, line))
-        body = re.sub(link, '', line).strip(" -[]()")
+        urls = unique(citation_url(u.rstrip(".,;。")) for u in re.findall(link, line))
+        body = re.sub(link, '', visible_claims(line)).strip(" -[]()")
         for part in re.split(r'(?<=[。！？；])|(?<![A-Za-z]\.[A-Za-z]\.)(?<=[.!?])\s+', body):
             if re.search(r'\w', part) and not re.fullmatch(r'[\s\d\[\]]+', part):
                 rows.append(Unit(text=part.strip(), urls=urls))
@@ -181,13 +206,13 @@ def public_view(url):
 def cited_pages(ctx, units, boundary, *, progress=None):
     """Re-read public citations through configured providers. Never trust supplied quotes."""
     arms = [units[:boundary], units[boundary:]] if boundary else [units]
-    links = [unique(normalize_url(u) for row in arm for u in row.urls) for arm in arms]
+    links = [unique(citation_url(u) for row in arm for u in row.urls) for arm in arms]
     urls = unique(u for pair in zip_longest(*links) for u in pair if u and
                   re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain(u)) and
                   not domain(u).endswith((".local", ".internal", ".localhost")) and public_view(u))[:20]
     if not urls:
         return []
-    by_url = {url: [row for row in units if url in row.urls] for url in urls}
+    by_url = {url: [row for row in units if any(citation_url(u) == url for u in row.urls)] for url in urls}
     anchors = {}
     for url, rows in by_url.items():
         hints = unique(_readable(re.sub(r"^\[\d+\]\s*", "", q)) for row in rows for q in row.excerpts)
@@ -267,7 +292,7 @@ def verify(question, units, settings, *, boundary=None, trace=None):
         evidence = _shared_evidence(evidence, extra)
         if not evidence:
             raise ValueError("no evidence")
-        sources = {url for url, _ in evidence}
+        sources = {citation_url(url) for url, _ in evidence if url}
         timeline.add(f"共用核验证据 · {len(sources)} 个网址，{len(evidence)} 段原文")
         answers = [units[:boundary], units[boundary:]] if boundary else [units]
         batches = [(answer, start) for answer in answers for start in range(0, len(answer), 12)]
@@ -322,7 +347,7 @@ def verify(question, units, settings, *, boundary=None, trace=None):
                         confirmed, reason = False, "反证复查未完成，暂时保留为待核。"
                     if not confirmed:
                         fact = "待核"
-                if fact == "待核" and group[i].urls and not sources.intersection(group[i].urls):
+                if fact == "待核" and group[i].urls and not sources.intersection(map(citation_url, group[i].urls)):
                     reason += " 本轮证据未覆盖这条说法所附的原网址。"
                 reviews.append(Review(fact=fact, relevance=d.relevance,
                                       evidence=url or "", primary=bool(url and d.primary),
@@ -353,7 +378,7 @@ def baseline(question, model, key, *, include_text=False):
                     texts.append(part["text"])
                     offset = 0
                     for line in part["text"].splitlines(keepends=True):
-                        urls = unique(normalize_url(a.get("url")) for a in part.get("annotations", [])
+                        urls = unique(citation_url(a.get("url")) for a in part.get("annotations", [])
                                       if a["type"] == "url_citation" and
                                       offset <= a.get("start_index", 0) < offset + len(line))
                         for unit in split_text(line):

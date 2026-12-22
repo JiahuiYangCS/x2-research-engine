@@ -20,6 +20,12 @@ US_STATE = re.compile(
     r"South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming)\b", re.I)
 US_ADDRESS = re.compile(r"\b(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|"
                         r"N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b(?=,?\s+\d{5}\b|$)")
+US_NAME = r"(?:the\s+)?(?:United States(?: of America)?|U\.?S\.?A?\.?|America)(?![a-z])"
+US_NON_SALES = re.compile(
+    r"\b(?:made|manufactured|designed|assembled|produced|built)\s+in\s+" + US_NAME +
+    r"|\b" + US_NAME + r"[- ](?:made|manufactured|designed|assembled)\b"
+    r"|\b(?:do not|don't|cannot|can't|not available to|not available in)\s+(?:(?:ship|deliver|sell)\s+to\s+)?" + US_NAME +
+    r"|美国(?:制造|生产|设计|组装)|(?:不支持|不向|不配送至)美国", re.I)
 
 
 def requested_markets(question):
@@ -41,6 +47,8 @@ def anchored(text, markets):
     if not markets:
         return True
     if "US" in markets:
+        # Origin and an explicit exclusion do not establish the seller's market.
+        text = US_NON_SALES.sub("", text)
         text = re.sub(r"(?i:\b(?:contact|about|follow|join|visit|email|call|find|message|support|with|reach|help|tell|shop)\s+us\b)", "", text)
         if US_STATE.search(text) or US_ADDRESS.search(text) or re.search(r"\bUS\b", text):
             return True

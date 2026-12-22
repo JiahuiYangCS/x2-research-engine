@@ -126,7 +126,7 @@ ERRORS = {
 }
 EMAIL_STATUSES = {
     "verified": ("Verified", "已验证"), "unverified": ("Unverified", "未验证"),
-    "not_found": ("Not found", "未找到"), "unknown": ("Unknown", "未知"),
+    "not_found": ("Not found", "未找到"), "unknown": ("Inconclusive check", "查询或核验未确认"),
     "catch_all": ("Catch-all domain", "域名接受任意邮箱"), "risky": ("Risky", "有风险"),
     "invalid": ("Invalid", "无效"),
 }

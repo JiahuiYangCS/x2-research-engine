@@ -346,7 +346,11 @@ def review(req, ctx, names, reused_domains, plan=None):
                 email_sources = unique(known[email])
             elif ctx.available("hunter", optional=True):
                 ctx.progress(f"Looking up a public business email with Hunter | {host}")
-                email, email_sources = ctx.call(lambda: ctx.hunter.search(host), (None, []))
+                match = ctx.call(lambda: ctx.hunter.search(host))
+                if match is None:
+                    email_status = "unknown"
+                else:
+                    email, email_sources = match
             if email:
                 email_status = "unverified"
                 if req.verify_email and ctx.available("hunter", optional=True):
