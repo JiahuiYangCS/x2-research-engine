@@ -1,0 +1,101 @@
+"""Streamlit UI endpoints for the optional site owner's browser connection."""
+import json
+import os
+import secrets
+from html import escape
+
+import streamlit as st
+
+from . import desktop_link as pc
+from .web_trace import PROVIDER_LABELS
+
+
+def desktop_page():
+    """Only the paired worker can view pending keyword searches or submit results."""
+    if not pc.configured():
+        st.info("设备连接未启用。")
+        return
+    state = st.session_state
+    if state.get("pc-verified") != os.environ["X2_PC_SEARCH_PUBLIC"]:
+        challenge = state.setdefault("pc-nonce", secrets.token_hex(32))
+        st.html(f'<div id="pc-challenge" data-value="{challenge}">设备身份验证</div>')
+        with st.form("pc-login", clear_on_submit=True):
+            signature = st.text_input("签名", max_chars=128, key="pc-proof")
+            if st.form_submit_button("连接设备"):
+                state.pop("pc-nonce", None)
+                if pc.verify_device(os.environ["X2_PC_SEARCH_PUBLIC"], challenge, signature):
+                    state["pc-verified"] = os.environ["X2_PC_SEARCH_PUBLIC"]
+                st.rerun()
+        return
+
+    with st.form("pc-inbox", clear_on_submit=True):
+        msg = st.text_area("搜索回执", key="pc-message", max_chars=320000)
+        if st.form_submit_button("提交回执"):
+            try:
+                pc.link.receive(pc.Packet.model_validate_json(msg))
+                state["pc-received"] = state.get("pc-received", 0) + 1
+            except ValueError:
+                st.error("无效的搜索回执。")
+
+    @st.fragment(run_every=1)
+    def poll():
+        data = escape(json.dumps(pc.link.tasks(), ensure_ascii=False, separators=(",", ":")))
+        ack = state.get("pc-received", 0)
+        st.html(f'<div id="pc-tasks" data-ack="{ack}" data-value="{data}">已连接</div>')
+    poll()
+
+
+def visitor_choice(tr):
+    if not pc.configured():
+        return False
+    live = pc.link.online()
+    with st.sidebar:
+        if live:
+            st.caption(tr("Optional sources online", "可选搜索源在线") + " · " +
+                       " / ".join(PROVIDER_LABELS[s] for s in sorted(live)))
+        else:
+            st.caption(tr("Desktop offline · cloud search available", "站长电脑离线 · 云端检索可用"))
+        return st.toggle(tr("Use desktop search", "用站长电脑补搜"), value=False, disabled=not live,
+                         key="pc-search-consent", persist_state="session",
+                         help=tr("When enabled, search terms may go to the owner's PC for SearXNG and Vane. "
+                                 "Use only public information.",
+                                 "开启后，检索词会发送至站长电脑上的 SearXNG 和 Vane。仅检索公开信息。")) and bool(live)
+
+
+def cloud_services(settings, tr):
+    paired = pc.configured()
+    ready = pc.link.online() if paired else set()
+    gpt = os.getenv("X2_STREAMLIT_GPT_COMPARE") == "1" and bool(os.getenv("OPENAI_API_KEY", "").strip())
+    providers = [
+        ("tavily", "Web search and reading", "网页搜索和正文"),
+        ("exa", "Semantic search and reading", "语义搜索和补读"),
+        ("deepseek", "Planning and review", "规划与核验"),
+        ("gemini", "Video analysis", "视频理解"),
+        ("youtube", "Video search", "视频检索"),
+        ("hunter", "Business email checks", "商务邮箱核查"),
+        ("openai", "GPT comparison", "GPT 同题对比"),
+        ("searxng", "Multi-engine search", "聚合搜索"),
+        ("vane", "Search with citations", "AI 补充引用"),
+        ("brave", "Additional web index", "补充网页索引"),
+    ]
+    rows = []
+    for key, en, zh in providers:
+        configured = gpt if key == "openai" else bool(settings.keys.get(key) and settings.keys[key] != pc.MARKER)
+        if configured:
+            status = tr("Configured", "已配置")
+        elif key in ("searxng", "vane") and paired:
+            status = tr("PC online", "电脑在线 · 可选") if key in ready else tr("Waiting for PC", "已配对 · 等待电脑")
+        elif key == "openai":
+            status = tr("Bring your own key", "访客自填")
+        else:
+            status = tr("Missing URL", "待提供服务地址") if key in ("searxng", "vane") else tr("Missing key", "待提供密钥")
+        rows.append({tr("Service", "服务"): PROVIDER_LABELS.get(key, "OpenAI API"),
+                     tr("Configuration", "配置状态"): status, tr("Purpose", "用途"): tr(en, zh)})
+    st.info(tr("The site manages search credentials. You can start a search directly.",
+               "搜索服务由站点统一管理，可以直接检索。"))
+    st.dataframe(rows, hide_index=True, width="stretch", height="content")
+    st.caption(tr("Configured means a credential exists. Actual availability depends on quota and permissions.",
+                  "已配置表示站点已保存密钥。实际调用还取决于权限与可用额度。"))
+    if paired:
+        st.caption(tr("Desktop search is optional. Switch it on in the sidebar to send public search terms to the owner's PC.",
+                      "在侧栏开启「用站长电脑补搜」后，公开检索词会转到站长电脑。电脑离线时仍可用云端服务。"))

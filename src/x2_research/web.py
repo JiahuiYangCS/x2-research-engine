@@ -44,6 +44,7 @@ SECTIONS = {
     "search": ("Web Q&A", "联网问答"),
     "business": ("Business Research", "经销商检索"), "content": ("Content Research", "内容检索"),
     "audit": ("Live verification · GPT 6.3", "联网核验 · GPT 6.3"),
+    "records": ("Search history", "累计检索记录"),
     "config": ("API Configuration", "API 密钥配置"), "results": ("Results and Exports", "结果与导出"),
     "check": ("System Check", "系统检查"), "integrations": ("Integrations", "上下游对接"),
 }
@@ -245,13 +246,13 @@ def register_labels(tr):
 
 
 def register_filter(label, options, key, tr, format_func=str):
-    return st.multiselect(label, options, format_func=format_func, placeholder=tr("All", "全部"), key=key)
+    return st.multiselect(label, options, format_func=format_func, placeholder=tr("All", "全部"), key=key, persist_state="session")
 
 
 def register_table(rows, labels, columns, key, tr):
     counts = Counter(row["_kind"] for row in rows)
     st.caption(" · ".join(f"{label} {counts[kind]}" for kind, label in labels.items()))
-    keyword = st.text_input(tr("Search records", "在累计记录中查找"), key=f"{key}-keyword").strip().casefold()
+    keyword = st.text_input(tr("Search records", "在累计记录中查找"), key=f"{key}-keyword", persist_state="session").strip().casefold()
     if keyword:
         rows = [row for row in rows if any(keyword in str(value).casefold() for field, value in row.items()
                                            if field != "_kind")]
@@ -732,13 +733,20 @@ def configuration(manager, tr):
     st.caption(tr("This .env file is shared with the TUI. The .env.example file is a template. Exa requires an API key. "
                   "SearXNG requires a base URL with JSON output enabled. Vane requires a base URL with chat and embedding models configured.",
                   "此 .env 文件与终端菜单共用。.env.example 是示例模板。Exa 需要 API Key，SearXNG 需要开启 JSON 输出的服务地址，Vane 需要已配置聊天及嵌入模型的服务地址。"))
-    st.dataframe([
+    rows = [
         {tr("Service", "服务"): PROVIDERS[name],
          tr("Configuration", "配置状态"): tr("Configured", "已配置") if state["configured"] else tr("Missing", "未配置"),
          tr("Source", "来源"): {"environment": tr("Environment", "系统环境变量"),
                                  "local": tr("Local file", "本地文件"), None: "—"}[state["source"]]}
         for name, state in status["services"].items()
-    ], hide_index=True)
+    ]
+    if st.get_option("server.address") in LOCAL_ADDRESSES:
+        from .web_audit import _default_api_key, local_subscription
+        configured = bool(_default_api_key(local_subscription()))
+        rows.append({tr("Service", "服务"): "OpenAI API",
+                     tr("Configuration", "配置状态"): tr("Configured", "已配置") if configured else tr("Missing", "未配置"),
+                     tr("Source", "来源"): tr("User environment", "用户环境变量") if configured else "—"})
+    st.dataframe(rows, hide_index=True, height="content")
     st.caption(tr(f"Active text model · {status['models']['text_provider']}/{status['models']['text']}",
                   f"当前文本模型 · {status['models']['text_provider']}/{status['models']['text']}"))
     st.caption(tr(f"Gemini video request timeout · {status['video_timeout_seconds']} seconds",
@@ -1127,22 +1135,18 @@ def run_form(section, manager, tr, chinese, *, live_only=False, output_dir=None,
 
 @st.fragment
 def research_register(manager, tr, output_dir, archive):
-    st.divider()
-    with st.container(border=True):
-        _research_register(manager, tr, output_dir, archive)
-
-
-def _research_register(manager, tr, output_dir, archive):
-    st.header(tr("Cumulative research records", "累计检索记录"))
+    from .web_records import audit_records, search_records
 
     def save_record_type():
         st.query_params["records"] = st.session_state["register-record-type"]
 
-    record_types = {"business": tr("Dealers", "经销商"), "content": tr("Content", "内容")}
-    default_type = 1 if st.query_params.get("records") == "content" else 0
+    record_types = {"business": tr("Dealers", "经销商"), "content": tr("Content", "内容"),
+                    "search": tr("Web Q&A", "联网问答"), "audit": tr("Verification", "联网核验")}
+    choice = st.query_params.get("records", "business")
+    default_type = tuple(record_types).index(choice) if choice in record_types else 0
     record_type = st.radio(tr("Record type", "记录类别"), tuple(record_types), index=default_type,
                            horizontal=True, key="register-record-type", format_func=record_types.__getitem__,
-                           on_change=save_record_type)
+                           on_change=save_record_type, label_visibility="collapsed", persist_state="session")
     try:
         number_root = output_dir or manager.settings().output_dir
     except ValueError:
@@ -1152,32 +1156,41 @@ def _research_register(manager, tr, output_dir, archive):
     roots = (number_root,)
     if archive:
         roots = (*roots, archive.output_dir)
-    (display_dealer_book if record_type == "business" else display_content_book)(roots, tr, number_root)
+    if record_type in ("business", "content"):
+        (display_dealer_book if record_type == "business" else display_content_book)(roots, tr, number_root)
+    elif record_type == "search":
+        search_records(st.session_state.get("private-record-root"), tr)
+    else:
+        audit_records(st.session_state.get("private-record-root"), tr)
 
 
 def research_workspace(manager, tr, chinese, live_only, output_dir, archive):
     local = st.get_option("server.address") in LOCAL_ADDRESSES
-    start = st.query_params.get("mode")
+    start = st.query_params.get("mode") or ("records" if "records" in st.query_params else None)
     section = web_layout.navigation(tr, SECTIONS, start)
+    previous = st.session_state.get("last-page")
+    st.session_state["last-page"] = section
+    if section == "records":
+        if previous in ("business", "content", "search", "audit"):
+            st.session_state["register-record-type"] = previous
+            st.query_params["records"] = previous
+        hint = tr("Only this session. Download records to keep a copy.", "仅显示本次访客会话的记录。需要留存时请下载。") if live_only and not archive else tr(
+            "Choose a category to browse history.", "按类别查看历史结果，筛选条件分别保留。")
+        web_layout.hero(tr(*SECTIONS[section]), hint, compact=True)
+        research_register(manager, tr, output_dir, archive)
+        return
     if section not in ("search", "business", "content"):
         web_layout.hero(tr(*SECTIONS[section]), tr("Choose a result and check its sources.", "选择检索任务，核对证据或与 GPT 做同题对比。")
                         if section == "audit" else "", compact=True)
     if section == "audit":
         from .web_audit import live_workspace
-        live_workspace(manager.settings().output_dir if local and not live_only else None)
+        live_workspace(st.session_state.get("private-record-root"))
     elif section == "search":
         from .web_search import panel
-        panel(manager, tr, live_only or local, output_dir)
+        panel(manager, tr, live_only or local, st.session_state.get("private-record-root") or output_dir)
     elif live_only and section in ("config", "check"):
-        # A reverse proxy can expose a server listening on loopback.
-        st.info(tr("The site manages search credentials. You can start a search directly.",
-                   "搜索服务由站点统一管理，可以直接检索。"))
-        settings = manager.settings()
-        st.dataframe([
-            {tr("Service", "服务"): PROVIDERS[name],
-             tr("Configuration", "配置状态"): tr("Configured", "已配置") if key else tr("Missing", "未配置")}
-            for name, key in settings.keys.items()
-        ], hide_index=True)
+        from .web_link import cloud_services
+        cloud_services(manager.settings(), tr)
     elif section == "config":
         configuration(manager, tr)
     elif section == "check":
@@ -1223,6 +1236,11 @@ def main():
         .st-key-research-terminal [data-testid="stText"] * {color: #f5f9ff !important;}
         .st-key-research-terminal [data-testid="stText"] pre {white-space: pre-wrap; overflow-wrap: anywhere;}
     </style>""")
+    from . import desktop_link
+    from .web_link import desktop_page, visitor_choice
+    if st.query_params.get("mode") == "pc-connector" and desktop_link.configured():
+        desktop_page()
+        return
     web_layout.setup()
     chinese = st.session_state.get("ui-language", "简体中文") == "简体中文"
 
@@ -1258,12 +1276,18 @@ def main():
             # Keep private session bundles outside the tree synchronized by a shared archive.
             session_id = st.session_state.setdefault("cloud-session-id", uuid4().hex)
             output_dir = root / "sessions" / session_id
+    # Shared dealer archives must never contain private Q&A or audit reports.
+    if live_only:
+        private = root / "sessions" / st.session_state.setdefault("cloud-session-id", uuid4().hex)
+    else:
+        private = manager.settings().output_dir if st.get_option("server.address") in LOCAL_ADDRESSES else None
+    st.session_state["private-record-root"] = private
     web_jobs.collect()
     web_jobs.terminal(tr, SECTIONS, STATUSES, lambda message: localized_progress(message, chinese))
-    research_workspace(manager, tr, chinese, live_only, output_dir, archive)
+    with desktop_link.access(live_only and bool(st.session_state.get("pc-search-consent"))):
+        research_workspace(manager, tr, chinese, live_only, output_dir, archive)
+    if live_only:
+        visitor_choice(tr)
     st.sidebar.divider()
     st.sidebar.radio("语言 / Language", ("简体中文", "English"), key="ui-language", horizontal=True,
                      label_visibility="collapsed")
-    if st.session_state.get("section") not in ("search", "audit"):
-        with st.expander(tr("Cumulative research records", "累计检索记录")):
-            research_register(manager, tr, output_dir, archive)

@@ -88,6 +88,10 @@ class ExternalSearch:
         self.connection = connection
         self.models = None
         self.upstream_unavailable = False
+        from ..desktop_link import MARKER
+        self.desktop = provider in ("vane", "searxng") and connection == MARKER
+        if self.desktop:
+            self.models = {"managed": True}
 
     def endpoint(self, path):
         try:
@@ -128,7 +132,13 @@ class ExternalSearch:
 
     def search_web(self, query, limit, *, days=None, exclude_domains=(), include_domains=()):
         limit = max(1, min(20, limit))
-        if self.provider == "exa":
+        if self.desktop:
+            from ..desktop_link import link
+            rows = self.http.budget.perform(
+                self.provider, lambda: link.request(self.provider, query, limit, days),
+                operation=self.provider + "_search")
+            pages = Tavily._pages(rows, "content")
+        elif self.provider == "exa":
             payload = {"query": query, "numResults": limit, "type": "auto"}
             if days:
                 payload["startPublishedDate"] = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()

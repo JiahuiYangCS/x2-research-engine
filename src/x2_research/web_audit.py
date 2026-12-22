@@ -52,10 +52,24 @@ def comparison_key(scope, origin, model, units):
     return "audit-"+fingerprint(scope, origin, model, units)
 
 
-def _api_answer(question, requested, personal_key):
+def _default_api_key(desktop):
+    # A long-running Windows server can inherit a stale value after a rotation.
+    # Only a loopback UI may follow updates to this user's default credential.
+    if desktop and os.name == "nt" and os.getenv("X2_STREAMLIT_LIVE_ONLY") != "1":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as env:
+                value, _ = winreg.QueryValueEx(env, "OPENAI_API_KEY")
+                return value.strip()
+        except OSError:
+            pass
+    return os.getenv("OPENAI_API_KEY", "").strip()
+
+
+def _api_answer(question, requested, personal_key, *, desktop=False):
     # Resolve the server credential only inside the worker. An empty personal
     # key must never silently fall back to charging the deployment.
-    token = (os.getenv("OPENAI_API_KEY", "") if personal_key is None else personal_key).strip()
+    token = _default_api_key(desktop) if personal_key is None else personal_key.strip()
     if not token:
         raise ValueError("missing credential")
     actual, rows, text = baseline(question, requested, token, include_text=True)
@@ -64,7 +78,7 @@ def _api_answer(question, requested, personal_key):
     return actual+" · "+utcnow().isoformat(), rows, text
 
 
-def audit_worker(job, *, q, settings, units, other, leftkey, key, scope, origin, fetch, notice):
+def audit_worker(job, *, q, settings, units, other, leftkey, key, scope, origin, fetch, notice, history=None):
     # Only collect() applies this batch to session state on the UI thread.
     updates = {notice: [], "completed-"+leftkey: True}
     if fetch:
@@ -113,6 +127,22 @@ def audit_worker(job, *, q, settings, units, other, leftkey, key, scope, origin,
             updates[match_key] = align(q, units, other, settings)
         except Exception:
             updates[notice].append("事实核验已完成，但未能完整匹配双方要点。可展开原文查看差异。")
+    if history:
+        # Save from the completed worker even when the user has already left this page.
+        root, bundle, label, reference, gaps = history
+        try:
+            arms = [_arm(label, units, reviews[:len(units)], settings.text_model, stamp)]
+            if other:
+                compared_name = origin + " · " + model if fetch else reference
+                arms.append(_arm(compared_name, other, reviews[len(units):], settings.text_model, stamp))
+            result = _report(q, bundle, label, arms, reference=reference, gaps=gaps, live=True,
+                             overlap=updates.get(score_key), alignment=updates.get("matches-"+key))
+            if other:
+                result["original_answers"] = [bundle.answer or [u.text for u in units],
+                                              answer if fetch else [u.text for u in other]]
+            quality_history.save(root, result)
+        except (ValueError, OSError, KeyError, TypeError):
+            updates[notice].append("核验已完成，累计记录保存失败，请下载报告。")
     return updates
 
 
@@ -167,6 +197,11 @@ def review_table(label, units, key):
             st.text("\n".join(u.urls + u.excerpts) or "未附来源")
             if r.note or r.evidence:
                 st.text(f"核验依据  {r.evidence}\n{r.note}")
+    return _arm(label, units, reviews, judge, stamp, initial)
+
+
+def _arm(label, units, reviews, judge, stamp, initial=None):
+    initial = reviews if initial is None else initial
     return {"name": label, "metrics": metrics(units, reviews), "judge": judge, "verified_at": stamp,
             "units": [dict(**u.model_dump(), **r.model_dump(), counted=effective(r),
                            edited=r != original) for u, r, original in zip(units, reviews, initial)]}
@@ -179,7 +214,7 @@ GUIDE = """X2 内部试行标准 v1 · 问答按句或分号切分，名单按�
 同题、同时间窗、同限制、相同粒度下比较。机器可能复用原来源或同一模型，须抽查原文。单题不能推断整体表现。"""
 
 
-def live_jobs(root, *, include_empty=False):
+def live_jobs(root, *, include_empty=False, kind=None):
     from .schemas import DealerResult, ContentResult, SearchRequest, BusinessRequest, ContentRequest
     from .workflows.general import SearchResult
     for pattern, schema, request_schema in (
@@ -187,6 +222,8 @@ def live_jobs(root, *, include_empty=False):
         ("*/dealers.json", DealerResult, BusinessRequest),
         ("*/content.json", ContentResult, ContentRequest),
     ):
+        if kind == "search" and schema is not SearchResult:
+            continue
         for path in root.glob(pattern):
             request = path.with_name("request.json")
             try:
@@ -251,7 +288,7 @@ def live_workspace(root):
         panel(data, q, live=True)
     else:
         st.info("暂无可核验的实查结果。请先到联网问答、经销商检索或内容检索运行一次。")
-    if root:
+    if root and os.getenv("X2_STREAMLIT_LIVE_ONLY") != "1":
         from .web_benchmark import panel as benchmark_panel
         with st.expander("版本评测 · 美国 FPV 经销商"):
             benchmark_panel(root, jobs)
@@ -358,6 +395,43 @@ def verdict(reports, names):
 
 
 
+def _report(q, bundle, label, reports, *, reference, overlap, alignment, gaps, live):
+    other = len(reports) == 2
+    report = dict(standard=GUIDE, question=q, job=bundle.job_id, is_mock=bundle.is_mock,
+                  collected_at=bundle.collected_at, model=bundle.stats.get("text_model"),
+                  exported_at=utcnow().isoformat(), results=reports)
+    names = [label] + ([reference] if other else [])
+    conclusion, counts = verdict(reports, names)
+    parts, answered = bundle.stats.get("questions_total"), bundle.stats.get("questions_answered")
+    coverage = None
+    if live and type(parts) is int and type(answered) is int and 0 <= answered <= parts and 2 <= parts <= 12:
+        coverage = scorecard.fraction(answered, parts)
+        conclusion = f"{label} {scorecard.coverage_text(coverage)} " + conclusion.replace("本题全部", "已答内容中全部")
+    report["conclusion"] = conclusion
+    report["counts"] = counts
+    if other and overlap is not None:
+        report["dealer_overlap"] = overlap
+    report["labels"] = names
+    report["quality"] = scorecard.make_card(report, alignment if other and not is_dealer_query(q) else None)
+    if other:
+        report["comparison"] = compare(reports[0]["metrics"], reports[1]["metrics"])
+        if alignment is not None:
+            report["differences"] = differences(alignment, reports)
+        a, b = ({domain(url) for u in arm["units"] for url in u["urls"]} for arm in reports)
+        report["domains"] = {"共同来源": sorted(a & b), "X2 独有": sorted(a-b), "对照独有": sorted(b-a)}
+    report["quality_rules"] = scorecard.RULES
+    report["quality"]["gaps"] = len(gaps)
+    if coverage:
+        report["quality"]["question_coverage"] = coverage
+        report["question_items"] = bundle.stats.get("question_items", {})
+        report["open_questions"] = gaps
+    requested, found = bundle.stats.get("requested_businesses"), bundle.stats.get("distinct_businesses")
+    if live and type(requested) is int and type(found) is int and requested > 0:
+        report["quality"]["business_count"] = scorecard.fraction(found, requested)
+    report["pipeline"] = bundle.stats.get("pipeline", "legacy")
+    return report
+
+
 def draw_card(target, report, *, saved=False):
     with target.container():
         st.html(scorecard.html(report["quality"], report["labels"],
@@ -409,7 +483,8 @@ def panel(data, question, label="X2 C", *, live=False):
             directory_summary([item.text for item in bundle.items])
     controls = st.container()
     details = st.expander("检索原文与核验明细") if live else st.container()
-    prior = quality_history.load(settings.output_dir, bundle.job_id, question) if local else None
+    history_root = (settings.output_dir if local else state.get("private-record-root")) if live else None
+    prior = quality_history.load(history_root, bundle.job_id, question) if history_root else None
     if bundle.is_mock:
         st.warning("模拟结果 · 仅演示流程，不计入真实评测。")
     if live:
@@ -445,14 +520,15 @@ def panel(data, question, label="X2 C", *, live=False):
     astra = mode == "GPT 6.3 同题对比"
     via_api = mode.startswith("OpenAI")
     via_subscription = False
+    desktop = local_subscription() if astra or via_api else False
     if astra:
         options = ["API 自动联网"]
-        if local_subscription():
+        if desktop:
             options.append("ChatGPT 账号订阅 · Codex")
         if not live:
             options.append("粘贴 ChatGPT 6.3 网页回答")
         default = int(len(options) > 1 and options[1].startswith("ChatGPT 账号") and
-                      subscription.login_status() == "chatgpt" and not os.getenv("OPENAI_API_KEY"))
+                      subscription.login_status() == "chatgpt" and not _default_api_key(desktop))
         method = controls.radio("获取 GPT 6.3 回答", options, index=default, horizontal=True,
                           key=scope+"source", persist_state="session") if len(options)>1 else options[0]
         via_api = method.startswith("API")
@@ -475,11 +551,11 @@ def panel(data, question, label="X2 C", *, live=False):
         st.caption("手工录入的模型及联网状态由录入者确认。")
     elif via_api:
         requested = ASTRA if astra else st.text_input("账号可调用且支持联网的模型 ID", key=scope+"api")
-        configured = bool(os.getenv("OPENAI_API_KEY", "").strip())
+        configured = bool(_default_api_key(desktop))
         # An unflagged remote app must not inherit the desktop's one-click API.
         # Preserve direct (no HTTP request) use by the standalone review tool.
         use_server = configured and not cloud and (
-            local_subscription() or (not address and not st.context.headers and not live))
+            desktop or (not address and not st.context.headers and not live))
         # Only the fixed-model comparison of an Engine C result may use the
         # public deployment's budget. Imports and free-form models stay BYO.
         if cloud and live and astra and configured and os.getenv("X2_STREAMLIT_GPT_COMPARE") == "1":
@@ -496,7 +572,7 @@ def panel(data, question, label="X2 C", *, live=False):
         if controls.button("开始对比 X2 和 GPT 6.3" if astra else "运行同题联网对照", type="primary",
                      disabled=bundle.is_mock or not requested.strip() or personal_key == "", key=scope+"call"):
             def request_api(progress):
-                return _api_answer(q, requested.strip(), personal_key)
+                return _api_answer(q, requested.strip(), personal_key, desktop=desktop)
             fetch = (cache_key, request_api)
         if cache_key in state:
             model, other, answer = state[cache_key]
@@ -526,9 +602,10 @@ def panel(data, question, label="X2 C", *, live=False):
             if not comparing:
                 st.caption("重新搜索并回查来源，消耗检索和模型额度。")
     if run_pair or fetch:
+        history = (history_root, bundle, label, reference, data.get("gaps") or []) if history_root else None
         web_jobs.submit_audit(lambda job: audit_worker(
             job, q=q, settings=settings, units=units, other=other, leftkey=leftkey, key=key,
-            scope=scope, origin=origin, fetch=fetch, notice=notice), comparing=comparing)
+            scope=scope, origin=origin, fetch=fetch, notice=notice, history=history), comparing=comparing)
         return
     if error_key in state:
         hero.warning("本次核验未完成。" + state[error_key])
@@ -556,32 +633,9 @@ def panel(data, question, label="X2 C", *, live=False):
         from .benchmark import facts
         state["audit-facts-"+bundle.job_id] = facts(reports[0]["units"])
     left = reports[0]["metrics"]
-    report = dict(standard=GUIDE, question=q, job=bundle.job_id, is_mock=bundle.is_mock,
-                  collected_at=bundle.collected_at, model=bundle.stats.get("text_model"),
-                  exported_at=utcnow().isoformat(), results=reports)
-    names = [label] + (["GPT 6.3" if astra else "对照"] if other else [])
-    conclusion, counts = verdict(reports, names)
-    parts, answered = bundle.stats.get("questions_total"), bundle.stats.get("questions_answered")
-    coverage = None
-    if live and type(parts) is int and type(answered) is int and 0 <= answered <= parts and 2 <= parts <= 12:
-        coverage = scorecard.fraction(answered, parts)
-        conclusion = f"{label} {scorecard.coverage_text(coverage)} " + conclusion.replace("本题全部", "已答内容中全部")
-    report["conclusion"] = conclusion
-    report["counts"] = counts
-    if other and score_key in state:
-        report["dealer_overlap"] = state[score_key]
-    report["labels"] = names
-    report["quality"] = scorecard.make_card(report, state.get(match_key) if other and not is_dealer_query(q) else None)
-    report["quality_rules"] = scorecard.RULES
-    report["quality"]["gaps"] = len(data.get("gaps") or [])
-    if coverage:
-        report["quality"]["question_coverage"] = coverage
-        report["question_items"] = bundle.stats.get("question_items", {})
-        report["open_questions"] = data.get("gaps") or []
-    requested, found = bundle.stats.get("requested_businesses"), bundle.stats.get("distinct_businesses")
-    if live and type(requested) is int and type(found) is int and requested > 0:
-        report["quality"]["business_count"] = scorecard.fraction(found, requested)
-    report["pipeline"] = bundle.stats.get("pipeline", "legacy")
+    report = _report(q, bundle, label, reports, reference=reference, live=live, gaps=data.get("gaps") or [],
+                     overlap=state.get(score_key) if other else None, alignment=state.get(match_key) if other else None)
+    names, counts, conclusion = report["labels"], report["counts"], report["conclusion"]
     draw_card(hero, report)
     with board:
         if "dealer_overlap" in report:
@@ -616,15 +670,11 @@ def panel(data, question, label="X2 C", *, live=False):
                             st.text((item["note"] or "缺少可核对的来源或理由。").splitlines()[0])
         if other:
             report["original_answers"] = [bundle.answer or [u.text for u in units], answer]
-            report["comparison"] = compare(left, reports[1]["metrics"])
-            if match_key in state:
-                rows = differences(state[match_key], reports)
-                report["differences"] = rows
+            if "differences" in report:
+                rows = report["differences"]
                 with st.expander("双方说法差在哪些地方？"):
                     st.caption("说法一致也可能有误。双方有冲突时，请核对各自来源。")
                     st.dataframe(rows, hide_index=True, width="stretch")
-            a, b = ({domain(url) for u in group for url in u.urls} for _, group, _ in arms)
-            report["domains"] = {"共同来源": sorted(a & b), "X2 独有": sorted(a-b), "对照独有": sorted(b-a)}
         explain_evidence(reports, names)
         with st.expander("详细指标与计算方法"):
             st.text(scorecard.RULES)
@@ -655,11 +705,11 @@ def panel(data, question, label="X2 C", *, live=False):
                                "x2-summary.txt", "text/plain", key=scope+"readable", on_click="ignore")
             st.download_button("下载核验报告 · JSON", json.dumps(report, ensure_ascii=False, indent=2),
                                "x2-audit.json", "application/json", key=scope+"download", on_click="ignore")
-        if local and completed:
+        if history_root and completed:
             try:
-                quality_history.save(settings.output_dir, report)
+                quality_history.save(history_root, report)
             except (OSError, ValueError):
-                st.warning("评分未能保存在本机，请下载报告。")
+                st.warning("评分未能保存到累计记录，请下载报告。")
 
 
 

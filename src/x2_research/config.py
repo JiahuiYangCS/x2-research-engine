@@ -74,7 +74,14 @@ class Settings:
         if not 30 <= timeout <= 600:
             raise ValueError("X2_VIDEO_TIMEOUT must be between 30 and 600.")
         model = get("GEMINI_MODEL", DEFAULT_MODEL)
-        return cls(path, destination.resolve(), {p: get(k) for p, k in KEY_NAMES.items()}, model,
+        keys = {p: get(k) for p, k in KEY_NAMES.items()}
+        if os.getenv("X2_PC_SEARCH_PUBLIC"):
+            from . import desktop_link
+            if desktop_link.configured() and desktop_link.enabled.get():
+                for provider in desktop_link.link.online():
+                    if not keys.get(provider):
+                        keys[provider] = desktop_link.MARKER
+        return cls(path, destination.resolve(), keys, model,
                    get("GEMINI_VIDEO_MODEL", model), timeout, get("DEEPSEEK_MODEL", "deepseek-flash"))
 
     def redact(self, value):

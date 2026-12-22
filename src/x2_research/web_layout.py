@@ -23,7 +23,7 @@ def _wave():
 
 WAVE = _wave()
 ICONS = {"search": "travel_explore", "business": "storefront", "content": "article",
-         "audit": "fact_check", "results": "folder_open", "config": "tune",
+         "audit": "fact_check", "records": "history", "results": "folder_open", "config": "tune",
          "check": "monitor_heart", "integrations": "hub"}
 
 
@@ -67,6 +67,15 @@ def setup():
     .st-key-section label:has(:checked) p {font-weight:600}
     .st-key-section [data-testid="stMarkdownContainer"] p {font-size:15px;line-height:1.5}
     .st-key-section [data-testid="stMarkdownContainer"] span {margin-right:6px;vertical-align:middle}
+    .st-key-register-record-type [role="radiogroup"] {display:flex;flex-wrap:wrap;gap:6px;padding:4px;
+       background:#8275ef0d;border:1px solid #acabc13d;border-radius:14px}
+    .st-key-register-record-type label {flex:1 1 88px;justify-content:center;margin:0;
+       border-radius:10px;padding:8px 4px;cursor:pointer}
+    .st-key-register-record-type label>div>div:first-child:not([data-testid]) {display:none}
+    .st-key-register-record-type label:hover {background:#8275ef17}
+    .st-key-register-record-type label:has(:checked) {color:white;background:#584bdd}
+    .st-key-register-record-type label:has(:checked) p {font-weight:600;color:inherit}
+    .st-key-register-record-type label:has(:focus-visible) {outline:2px solid #8275ef}
     .x2-hero {display:flex;align-items:center;position:relative;min-height:154px;margin:0 4px}
     .x2-hero>div {position:relative;z-index:1;max-width:68%}
     .x2-hero p {font-size:15px;opacity:.67;line-height:1.65;margin:.6rem 0 0}

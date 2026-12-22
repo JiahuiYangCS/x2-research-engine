@@ -121,6 +121,10 @@ class Budget:
             entry = self.trace.add(operation, provider=provider, status="running") if self.trace else None
             try:
                 response = action()
+            except ProviderError:
+                if entry:
+                    self.trace.finish(entry, "failed")
+                raise
             except (httpx.HTTPStatusError, httpx.TransportError) as exc:
                 delay = None
                 status = None
