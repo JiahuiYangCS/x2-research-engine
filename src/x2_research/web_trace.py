@@ -68,6 +68,7 @@ def show_usage(stats, tr):
         st.dataframe([{tr("Index", "检索渠道"): PROVIDER_LABELS.get(key, key),
                        tr("Hits", "返回链接"): hits.get(key, 0),
                        tr("Unique to index", "独有网址"): extra.get(key, 0),
+                       tr("Failed lookups", "失败次数"): stats.get("source_failures", {}).get(key, 0),
                        tr("Time (s)", "累计用时（秒）"): round(ms/1000, 2)}
                       for key, ms in stats["source_ms"].items()], hide_index=True, width="stretch")
         st.caption(tr("An exclusive URL appeared on only one index. Parallel times overlap.",

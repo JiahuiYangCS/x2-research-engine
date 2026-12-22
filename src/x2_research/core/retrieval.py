@@ -41,12 +41,15 @@ def _run_wave(ctx, wave, limit, days, allowed):
         times = ctx.stats.setdefault("source_ms", {})
         times[name] = times.get(name, 0) + elapsed
         if not isinstance(pages, list):
+            errors = ctx.stats.setdefault("source_failures", {})
+            errors[name] = errors.get(name, 0) + 1
             ctx.problem(pages.code, pages.message, pages.provider)
             if name != "tavily":
                 ctx.failed_search_services.add(name)
             ctx.progress(f"Search service unavailable: {name}")
             continue
         if name == "searxng" and ctx.search_services[name].upstream_unavailable:
+            ctx.stats.setdefault("source_failures", {})[name] = 1
             ctx.failed_search_services.add(name)
             ctx.stats["searxng_status"] = "upstream_unavailable"
             ctx.progress("SearXNG returned no results and reported upstream errors. Skipping remaining calls.")

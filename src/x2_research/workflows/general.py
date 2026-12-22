@@ -19,7 +19,7 @@ from ..core.context import ResearchContext
 from ..core.export import write_json
 from ..core.http import ProviderError
 from ..schemas import JobError, Model, Status, URL, utcnow
-from .sales import SearchPlan as QueryPlan, permitted
+from .sales import SearchPlan as QueryPlan, no_permitted_domains, permitted
 
 
 class SearchPlan(QueryPlan):
@@ -140,7 +140,8 @@ PLAN = """Plan 2-3 complementary short web queries for the current question, usi
 the primary sources and target market. Preserve names, versions, places and scope. Start with the
 publisher's own documentation, standard, data or official directory; use site: where helpful.
 preferred_domains: likely primary-source hostnames only, no paths. These are ranking hints only.
-example_requested=true if the question requests an illustrative example or scenario.
+example_requested=true only for an explicitly requested worked example. A concrete topic,
+a comparison or a request for an explanation alone does not request a worked example.
 For directories set specialty to just the product category in the target market language,
 preserving exact brand or niche terms. For other tasks leave specialty empty.
 locations: only for market-specific directories, give alternative spellings of the requested country or
@@ -284,6 +285,15 @@ def business_details(question):
 
 def compact(text):
     return " ".join(text.split())
+
+
+def names_and_sites(question):
+    """Limit terse name-and-site requests to those fields, with evidence still attached."""
+    current = question.partition("\n\n")[0].strip()
+    additional = r"电话|邮箱|地址|引文|证明|证据|联系方式|简介|解释|说明|\b(?:phone|evidence|address|email|explain|description|proof)\b"
+    return (not re.search(additional, current, re.I) and bool(re.search(
+        r"(?:名称|名字|店名|公司名|店铺名)\s*(?:和|及|、|与|以及)\s*(?:官网|官方网站|网址)[。！？\s]*$|"
+        r"\bnames?\s*(?:and|&|,)\s*(?:official\s+)?(?:websites?|urls?)[.?!\s]*$", current, re.I)))
 
 
 def explicit_questions(question):
@@ -766,6 +776,13 @@ Include each unanswered part in gaps and suggest a focused next query."""
 
 def workflow(req, ctx, result):
     ctx.budget.maximum = req.max_calls
+    if no_permitted_domains(req):
+        result.stats.update(stop="domain_conflict", rounds=0, retained=0, pages=0, search_hits={})
+        message = ("允许的域名已全部被排除，请调整域名条件。" if re.search("[一-鿿]", req.question) else
+                   "All allowed domains are excluded. Adjust the domain filters.")
+        ctx.problem("domain_conflict", message)
+        result.gaps.append(message)
+        return
     if not ctx.settings.keys.get("tavily"):
         ctx.search_services.pop("tavily", None)
     mode = ctx.settings.search_mode
@@ -798,6 +815,7 @@ def workflow(req, ctx, result):
     parts = explicit_questions(req.question) if not directory and not details else []
     if details:
         base["per_business"] = True
+        base["names_and_sites_only"] = names_and_sites(req.question)
         base["target_markets"] = sorted(markets)
         base["require_local_sales"] = bool(re.search(
             r"(?:当地|本地|境内|本土|当地经营).{0,8}(?:销售|经营|出售|门店)|"
@@ -966,6 +984,11 @@ Copy a short continuous excerpt without translation, ellipsis or formatting chan
                     fresh.extend(replacements)
             if details:
                 fresh = [f for f in fresh if len({domain(result.sources[c.page-1].url) for c in f.citations}) == 1]
+                if base["names_and_sites_only"]:
+                    # Check only the requested claim. The web UI links the actual cited domain.
+                    fresh = [f.model_copy(update={"text": f.business}) for f in fresh
+                             if listing_key(f.business) and listing_key(f.business) in merchant_key(f.text)
+                             and not re.search(r"https?://|@", f.business)]
             if markets:
                 before = len(fresh)
                 fresh = [f for f in fresh if any(anchored(c.quote, markets) for c in f.citations)]
@@ -1030,8 +1053,11 @@ Copy a short continuous excerpt without translation, ellipsis or formatting chan
         elif not queries:
             queries = [req.question[:120] + (" dealer locator" if directory else " primary source documentation")]
         ctx.progress(f"Remaining gaps | {len(result.gaps)}")
-    requested = (plan and plan.example_requested) or re.search(
-        r"举例|示例|例子|用.{1,24}说明|\b(?:example|illustrate)\b", req.question, re.I)
+    requested = re.search(r"举例|示例|例子|用.{1,24}说明|演示|\b(?:examples?|illustrate|demonstrate|walk me through|show how)\b",
+                          req.question.partition("\n\n")[0], re.I)
+    # Keep planner support for other wording, but do not turn every comparison into a paid example.
+    if plan and plan.example_requested and not re.search(r"区别|比较|差异|\b(?:compare|differ|difference|vs)\b", req.question, re.I):
+        requested = True
     if (not directory and not details and requested and result.items and ctx.budget.attempts.total() + 2 <= req.max_calls
             and not any(re.search("推导示例|derived example", f.text, re.I) for f in result.items)):
         illustrate(ctx, base, result)

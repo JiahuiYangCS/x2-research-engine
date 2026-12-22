@@ -19,6 +19,10 @@ def permitted(agent, host):
                          (not agent.allowed_domains or matches(agent.allowed_domains)))
 
 
+def no_permitted_domains(agent):
+    return bool(agent.allowed_domains) and not any(permitted(agent, host) for host in agent.allowed_domains)
+
+
 PLAN = (
     "Plan web searches for local sales partners. Return 1-3 different short public web queries "
     "in the market language and English. Respect country, industry, business type and goal. "
@@ -33,6 +37,10 @@ def research_rounds(req, ctx, review):
     ctx.budget.maximum = agent.max_calls
     seen = {}
     ctx.stats.update(agent_rounds=0, agent_stop="round_limit")
+    if no_permitted_domains(agent):
+        ctx.stats["agent_stop"] = "domain_conflict"
+        ctx.problem("domain_conflict", "允许的域名已全部被排除，请调整域名条件。")
+        return
     for number in range(1, agent.rounds + 1):
         feedback = {
             "country": req.country, "industry": req.industry, "business_type": req.business_type,
